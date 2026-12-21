@@ -1,0 +1,24 @@
+[project]
+name = "chess-game"
+version = "0.1.0"
+description = "Chess game implementation in Python using Pygame with human-like AI support"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "pygame==2.6.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+train = [
+    "chess>=1.11",
+    "numpy>=2.0",
+    "torch>=2.5",
+    "tqdm>=4.66",
+    "zstandard>=0.23",
+]
+
+[tool.uv]
+package = false
