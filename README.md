@@ -14,7 +14,8 @@ A feature-rich chess game implementation in Python using Pygame, offering a comp
 
 ## Requirements
 
-- Python 3.x
+- Python 3.12 - 3.13
+- [uv](https://docs.astral.sh/uv/)
 - Pygame 2.6.1
 
 ## Installation
@@ -25,16 +26,21 @@ git clone <repository-url>
 cd ChessGame
 ```
 
-2. Install required dependencies:
+2. Install dependencies with `uv`:
 ```bash
-pip install -r requirements.txt
+uv sync
+```
+
+   To also install model training dependencies (`torch`, `chess`, `numpy`, `zstandard`, `tqdm`):
+```bash
+uv sync --group train
 ```
 
 ## Running the Game
 
 To start the game, run:
 ```bash
-python main.py
+uv run python main.py
 ```
 
 ## How to Play
@@ -58,7 +64,8 @@ ChessGame/
 │   ├── resource_manager.py # Resource loading and management
 │   └── ui_renderer.py     # UI rendering and display
 ├── main.py          # Main game entry point
-└── requirements.txt # Project dependencies
+├── pyproject.toml   # Project metadata and dependencies
+└── uv.lock          # Reproducible dependency lockfile
 ```
 
 ## Logging
