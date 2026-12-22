@@ -6,12 +6,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import random
+import threading
 from typing import Protocol, runtime_checkable
 
 import numpy as np
 
 from src.ai.board_encoder import encode_game_state
 from src.ai.move_codec import VOCAB_SIZE, decode_move_index, encode_uci_move
+from src.ai.search import Evaluation, SearchResult, run_search
 from src.game_engine import GameState
 from src.moves import Move
 
@@ -116,6 +118,10 @@ def compute_masked_policy_probs(
     return probs
 
 
+def _action_indices(gs: GameState, moves: list[Move]) -> list[int]:
+    return [encode_uci_move(m.getChessNotation(), white_to_move=gs.whiteToMove) for m in moves]
+
+
 def _gives_checkmate(gs: GameState, move: Move) -> bool:
     """Whether the legal ``move`` ends the game by checkmate. Leaves ``gs`` as it was."""
     gs.makeMove(move)
@@ -123,6 +129,15 @@ def _gives_checkmate(gs: GameState, move: Move) -> bool:
         return gs.checkmate
     finally:
         gs.undoMove()
+
+
+def _priors(policy_logits: np.ndarray, legal_indices: list[int]) -> np.ndarray:
+    """Softmax over the legal moves only, in the order of ``legal_indices``."""
+    logits = np.asarray(policy_logits, dtype=np.float64)[legal_indices]
+    if not np.all(np.isfinite(logits)):
+        raise ValueError("Policy logits on legal moves must be finite")
+    priors = np.exp(logits - logits.max())
+    return priors / priors.sum()
 
 
 class ChessAIAdapter:
@@ -134,18 +149,37 @@ class ChessAIAdapter:
         temperature: float = 0.5,
         top_p: float = 0.95,
         rng: np.random.Generator | random.Random | None = None,
+        simulations: int = 0,
     ) -> None:
         if temperature < 0.0 or not np.isfinite(temperature):
             raise ValueError(f"temperature must be finite and >= 0.0, got {temperature}")
         if not (0.0 < top_p <= 1.0) or not np.isfinite(top_p):
             raise ValueError(f"top_p must be in (0.0, 1.0], got {top_p}")
+        if simulations < 0:
+            raise ValueError(f"simulations must be >= 0, got {simulations}")
 
         self.predictor = predictor
+        self.simulations = simulations
         self.temperature = float(temperature)
         self.top_p = float(top_p)
         self._rng: np.random.Generator | random.Random = (
             np.random.default_rng() if rng is None else rng
         )
+
+    def _predict(self, gs: GameState) -> tuple[np.ndarray, np.ndarray]:
+        policy_logits, wdl_raw = self.predictor.predict(encode_game_state(gs))
+        return policy_logits, normalize_wdl_output(wdl_raw)
+
+    def _evaluate(self, gs: GameState) -> Evaluation:
+        moves = gs.get_all_possible_moves()
+        policy_logits, wdl_probs = self._predict(gs)
+        return Evaluation(moves, _priors(policy_logits, _action_indices(gs, moves)), wdl_probs)
+
+    def search(self, gs: GameState) -> tuple[list[int], SearchResult]:
+        """Search a non-terminal position; return its legal action indices and the result."""
+        root = self._evaluate(gs)
+        result = run_search(gs, root, self._evaluate, self.simulations)
+        return _action_indices(gs, root.moves), result
 
     def select_move(
         self,
@@ -153,10 +187,14 @@ class ChessAIAdapter:
         temperature: float | None = None,
         top_p: float | None = None,
         rng: np.random.Generator | random.Random | None = None,
+        stop: threading.Event | None = None,
     ) -> AIMoveDecision:
         """Play the highest-logit mate in one if there is one, else sample a legal :class:`Move`.
 
-        ``gs`` is explored in place and restored before returning.
+        Moves are sampled from the policy, or from the visit counts of a search when
+        ``simulations`` is positive. Setting ``stop`` ends that search early with
+        :class:`~src.ai.search.SearchCancelled`. ``gs`` is explored in place and restored
+        before returning.
         """
         legal_moves = gs.get_all_possible_moves()
         if gs.checkmate or gs.stalemate or not legal_moves:
@@ -166,17 +204,12 @@ class ChessAIAdapter:
         eff_top_p = self.top_p if top_p is None else float(top_p)
         active_rng = self._rng if rng is None else rng
 
-        white_to_move = gs.whiteToMove
+        legal_indices = _action_indices(gs, legal_moves)
+        index_to_move = dict(zip(legal_indices, legal_moves))
         legal_mask = np.zeros(VOCAB_SIZE, dtype=bool)
-        index_to_move: dict[int, Move] = {}
-        for move in legal_moves:
-            idx = encode_uci_move(move.getChessNotation(), white_to_move=white_to_move)
-            legal_mask[idx] = True
-            index_to_move[idx] = move
+        legal_mask[legal_indices] = True
 
-        board_tensor = encode_game_state(gs)
-        policy_logits, wdl_raw = self.predictor.predict(board_tensor)
-        wdl_probs = normalize_wdl_output(wdl_raw)
+        policy_logits, wdl_probs = self._predict(gs)
         probs = compute_masked_policy_probs(
             policy_logits,
             legal_mask,
@@ -185,6 +218,24 @@ class ChessAIAdapter:
         )
 
         mating_indices = [idx for idx, move in index_to_move.items() if _gives_checkmate(gs, move)]
+        if not mating_indices and self.simulations > 0:
+            root = Evaluation(legal_moves, _priors(policy_logits, legal_indices), wdl_probs)
+            result = run_search(gs, root, self._evaluate, self.simulations, stop)
+            wdl_probs = normalize_wdl_output(result.wdl)
+            if eff_temp == 0.0:
+                probs = np.zeros(VOCAB_SIZE)
+                probs[legal_indices[result.ranking[0]]] = 1.0
+            else:
+                weights = np.zeros(VOCAB_SIZE)
+                weights[legal_indices] = result.weights
+                # Log-counts as logits: the softmax then samples from visits ** (1 / temperature).
+                probs = compute_masked_policy_probs(
+                    np.log(np.maximum(weights, 1.0)),
+                    weights > 0,
+                    temperature=eff_temp,
+                    top_p=eff_top_p,
+                )
+
         if mating_indices:
             action_index = max(mating_indices, key=lambda idx: policy_logits[idx])
             probability = 1.0

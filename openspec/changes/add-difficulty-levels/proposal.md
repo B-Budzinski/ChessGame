@@ -2,7 +2,7 @@
 
 ## Why
 
-With search, the current model can offer opponents from casual to about 2000, but choosing between them would mean remembering command-line flags. Players should be able to pick a level in the menu.
+With search, the current model can offer opponents from casual to about 1900, but choosing between them would mean remembering command-line flags. Players should be able to pick a level in the menu.
 
 ## What Changes
 

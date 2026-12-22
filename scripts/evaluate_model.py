@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing, nullcontext
+from functools import partial
 import json
 from pathlib import Path
 import sys
@@ -13,6 +14,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+import torch
 from tqdm import tqdm
 
 from src.ai.arena import (
@@ -27,6 +29,7 @@ from src.ai.arena import (
     RandomOpponent,
     UCIEngineOpponent,
     play_match,
+    play_parallel_match,
     summarize_match,
     write_pgn,
 )
@@ -47,6 +50,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--checkpoint", type=Path, required=True, help="Checkpoint to evaluate.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
+    parser.add_argument(
+        "--simulations",
+        type=int,
+        default=0,
+        help="Search this many positions per move with the evaluated model, in matches and "
+        "move matching; 0 uses the policy alone (default: 0).",
+    )
     parser.add_argument("--output-json", type=Path, help="Write all metrics to this JSON file.")
 
     data = parser.add_argument_group("test-split evaluation")
@@ -64,7 +74,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--device",
         choices=("auto", "mps", "cuda", "cpu"),
         default="auto",
-        help="Device for test-split evaluation; matches always use the CPU (default: auto).",
+        help="Device for test-split evaluation; matches always use the CPU, and so does "
+        "auto with --simulations (default: auto).",
     )
 
     match = parser.add_argument_group("arena match")
@@ -74,6 +85,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=int,
         default=2 * len(OPENING_BOOK),
         help="Even number of games; each opening is played with both colors (default: 50).",
+    )
+    match.add_argument(
+        "--workers", type=int, default=1, help="Games to play at the same time (default: 1)."
     )
     match.add_argument(
         "--max-plies",
@@ -118,6 +132,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _build_model(args: argparse.Namespace) -> CheckpointOpponent:
+    return CheckpointOpponent.from_checkpoint(
+        args.checkpoint,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        simulations=args.simulations,
+    )
+
+
 def _build_opponent(args: argparse.Namespace) -> ArenaOpponent:
     if args.opponent == "random":
         return RandomOpponent()
@@ -135,27 +158,35 @@ def _build_opponent(args: argparse.Namespace) -> ArenaOpponent:
     )
 
 
+def _build_players(args: argparse.Namespace) -> tuple[ArenaOpponent, ArenaOpponent]:
+    return _build_model(args), _build_opponent(args)
+
+
 def _run_match(
     args: argparse.Namespace, model: ArenaOpponent, opponent: ArenaOpponent, report: dict[str, Any]
 ) -> None:
     """Play the match. Games finished before a failure are still saved and summarized."""
-    records: list[GameRecord] = []
+    finished: dict[int, GameRecord] = {}  # With several workers, games finish out of order.
     with tqdm(total=args.num_games, unit="game", disable=not sys.stderr.isatty()) as progress:
 
-        def record_game(record: GameRecord) -> None:
-            records.append(record)
+        def record_game(index: int, record: GameRecord) -> None:
+            finished[index] = record
             progress.update()
 
         try:
-            play_match(
-                model,
-                opponent,
+            play = (
+                partial(play_match, model, opponent)
+                if args.workers == 1
+                else partial(play_parallel_match, partial(_build_players, args), args.workers)
+            )
+            play(
                 num_games=args.num_games,
                 max_plies=args.max_plies,
                 seed=args.seed,
                 on_game=record_game,
             )
         finally:
+            records = [finished[index] for index in sorted(finished)]
             if args.output_pgn:
                 write_pgn(records, args.output_pgn)
             report["match"] = _match_report(args, model, opponent, records)
@@ -188,10 +219,11 @@ def _write_report(args: argparse.Namespace, report: dict[str, Any]) -> None:
         args.output_json.write_text(text + "\n", encoding="utf-8")
 
 
-def _format_dataset(metrics: dict[str, Any]) -> str:
+def _format_dataset(metrics: dict[str, Any], simulations: int) -> str:
     overall = metrics["overall"]
     lines = [
-        f"Test split: {overall['positions']:,} of {metrics['split_positions']:,} positions",
+        f"Test split: {overall['positions']:,} of {metrics['split_positions']:,} positions"
+        + (f", moves ranked with {simulations} simulations" if simulations else ""),
         f"{'phase':<12}{'positions':>10}{'top-1':>8}{'top-3':>8}{'top-5':>8}"
         f"{'NLL':>8}{'WDL acc':>9}{'Brier':>8}",
     ]
@@ -250,6 +282,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"--max-plies must be greater than the {opening_plies}-ply openings")
     if args.max_samples < 0:
         parser.error("--max-samples must be >= 0")
+    if args.simulations < 0:
+        parser.error("--simulations must be >= 0")
+    if args.workers < 1:
+        parser.error("--workers must be >= 1")
     if args.batch_size < 1:
         parser.error("--batch-size must be >= 1")
 
@@ -259,9 +295,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for path in (args.output_json, args.output_pgn):
             if path:
                 path.parent.mkdir(parents=True, exist_ok=True)
-        model = CheckpointOpponent.from_checkpoint(
-            args.checkpoint, temperature=args.temperature, top_p=args.top_p
-        )
+        model = _build_model(args)
         dataset = PackedChessDataset(args.dataset_dir, "test") if args.dataset_dir else None
         if dataset is not None and len(dataset) == 0:
             raise ValueError(f"The test split in {args.dataset_dir} has no positions")
@@ -270,10 +304,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    report: dict[str, Any] = {"checkpoint": str(args.checkpoint)}
+    report: dict[str, Any] = {
+        "checkpoint": str(args.checkpoint),
+        "simulations": args.simulations,
+    }
     with closing(opponent) if opponent else nullcontext():
         if dataset is not None:
-            device = str(select_device(args.device))
+            # A search evaluates one position at a time, which is faster on the CPU.
+            search_on_cpu = args.simulations and args.device == "auto"
+            device = "cpu" if search_on_cpu else str(select_device(args.device))
             report["dataset"] = evaluate_dataset(
                 TorchPolicyValuePredictor.from_checkpoint(args.checkpoint, device=device),
                 dataset,
@@ -281,13 +320,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 batch_size=args.batch_size,
                 seed=args.seed,
                 show_progress=sys.stderr.isatty(),
+                simulations=args.simulations,
             )
-            print(_format_dataset(report["dataset"]))
+            print(_format_dataset(report["dataset"], args.simulations))
             _write_report(args, report)
         if opponent:
+            # As in the workers, so that results do not depend on their number.
+            torch.set_num_threads(1)
             try:
                 _run_match(args, model, opponent, report)
-            except ArenaError as exc:
+            except (ArenaError, EngineUnavailableError) as exc:
                 games = report["match"]["games"]
                 print(f"error: match stopped after {games} games: {exc}", file=sys.stderr)
                 return 1

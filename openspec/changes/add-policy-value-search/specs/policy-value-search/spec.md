@@ -21,16 +21,20 @@ Given a non-terminal position and a budget of `N > 0` simulations, the search SH
 The search SHALL score finished positions by the rules of chess instead of the network, and SHALL shift its choice towards moves with better resulting outcomes even when the policy prefers another move.
 
 #### Scenario: A losing favourite is abandoned
-- **WHEN** the policy's favourite move allows an immediate checkmate, another legal move does not, and the budget is `200`
-- **THEN** the search's most visited move is not the losing one
+- **WHEN** the policy's favourite move allows an immediate checkmate, another legal move does not, and the search has found that mate
+- **THEN** the search does not choose the losing move at any temperature
+
+#### Scenario: Every move allows mate
+- **WHEN** the search has found an immediate checkmate after every legal move
+- **THEN** it still returns a legal move, chosen from the visit counts as usual
 
 #### Scenario: A repetition is recognised as a draw
 - **WHEN** the side to move is winning and one legal move would complete a threefold repetition of positions from the actual game
 - **THEN** the search scores that move as a draw
 
 ### Requirement: Human-like choice among searched moves
-The search SHALL choose its move from the root visit counts using the configured temperature and top-p, SHALL return the most visited move at temperature `0`, and SHALL report win/draw/loss probabilities averaged over the search from the active player's perspective.
+The search SHALL choose its move from the root visit counts using the configured temperature and top-p, leaving out moves it has found to allow an immediate checkmate unless every move does. It SHALL return the most visited of the remaining moves at temperature `0`, and SHALL report win/draw/loss probabilities averaged over the search from the active player's perspective.
 
 #### Scenario: Temperature controls variety
 - **WHEN** the same position is searched repeatedly with different random seeds
-- **THEN** temperature `0` always returns the most visited move, while temperature `0.5` can return other well-visited moves, and reported probabilities sum to `1.0`
+- **THEN** temperature `0` always returns the most visited move that does not lose to a found mate, while temperature `0.5` can return other well-visited moves, and reported probabilities sum to `1.0`

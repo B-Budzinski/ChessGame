@@ -95,8 +95,7 @@ class GameState:
         self.drawReason: Optional[str] = None
         self.positionCounts: dict[tuple, int] = {}
         self.positionCounts[self._get_repetition_key()] = 1
-        
-        log.info("New game state initialized")
+        self.startFen: str = self.to_fen()
 
     @classmethod
     def from_fen(cls, fen: str) -> "GameState":
@@ -171,6 +170,7 @@ class GameState:
         gs.drawReason = None
         gs.positionCounts = {}
         gs.positionCounts[gs._get_repetition_key()] = 1
+        gs.startFen = fen
         gs.update_game_state()
         return gs
 
@@ -528,7 +528,6 @@ class GameState:
     def swap_players(self) -> None:
         """Switch the active player."""
         self.whiteToMove = not self.whiteToMove
-        log.debug(f"Turn changed: {'White' if self.whiteToMove else 'Black'} to move")
 
     def updateCastlingRights(self, move: Move) -> None:
         """Update castling rights based on piece moves and rook captures."""
@@ -751,25 +750,20 @@ class GameState:
         if not possible_moves:
             if self.in_check:
                 self.checkmate = True
-                log.info(f"Checkmate! {'Black' if self.whiteToMove else 'White'} wins!")
             else:
                 self.stalemate = True
                 self.draw = True
                 self.drawReason = "stalemate"
-                log.info("Stalemate!")
             return
 
         if self._is_insufficient_material():
             self.draw = True
             self.drawReason = "insufficient-material"
-            log.info("Draw by insufficient material!")
         elif self.halfmoveClock >= 100:
             self.draw = True
             self.drawReason = "fifty-move-rule"
-            log.info("Draw by fifty-move rule!")
         elif self.positionCounts.get(self._get_repetition_key(), 0) >= 3:
             self.draw = True
             self.drawReason = "threefold-repetition"
-            log.info("Draw by threefold repetition!")
 
 

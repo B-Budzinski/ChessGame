@@ -1,8 +1,9 @@
 """Background AI opponent for live games.
 
 Every public method must be called from the main (Pygame) thread, which is the only
-thread that touches the live ``GameState``. The worker thread receives a FEN string and
-returns a UCI string. Importing this module does not import ``torch``.
+thread that touches the live ``GameState``. The worker thread receives the starting FEN and
+the UCI moves played since, and returns a UCI string. Importing this module does not import
+``torch``.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import logging as log
 from pathlib import Path
+import threading
 import time
 
 from src.ai.adapter import ChessAIAdapter, PolicyValuePredictor
@@ -21,6 +23,7 @@ from src.moves import Move
 
 DEFAULT_CHECKPOINT = Path("checkpoints/lichess-1000-1500/best.pt")
 DEFAULT_TEMPERATURE = 0.5
+DEFAULT_SIMULATIONS = 0
 
 
 class CheckpointError(Exception):
@@ -32,11 +35,30 @@ class _Job:
     future: Future[str]
     generation: int
     dispatched_at: float
+    stop: threading.Event
 
 
-def _compute_uci_from_fen(adapter: ChessAIAdapter, fen: str) -> str:
-    """Worker-thread entry point: choose a move on a private copy of the position."""
-    return adapter.select_move(GameState.from_fen(fen)).uci
+def _play_uci(gs: GameState, uci: str) -> Move | None:
+    """Play a legal move given in UCI notation, or return ``None`` if there is none."""
+    for move in gs.get_all_possible_moves():
+        if move.getChessNotation() == uci:
+            gs.makeMove(move)
+            return move
+    return None
+
+
+def _compute_uci(
+    adapter: ChessAIAdapter, start_fen: str, moves: tuple[str, ...], stop: threading.Event
+) -> str:
+    """Worker-thread entry point: choose a move on a private replay of the game.
+
+    The replay is needed because a FEN alone has no earlier positions to detect repetition.
+    """
+    gs = GameState.from_fen(start_fen)
+    for uci in moves:
+        if _play_uci(gs, uci) is None:
+            raise ValueError(f"cannot replay move {uci}")
+    return adapter.select_move(gs, stop=stop).uci
 
 
 class AIGameController:
@@ -51,9 +73,11 @@ class AIGameController:
             [Path], PolicyValuePredictor
         ] = TorchPolicyValuePredictor.from_checkpoint,
         clock: Callable[[], float] = time.monotonic,
+        simulations: int = DEFAULT_SIMULATIONS,
     ) -> None:
         self.checkpoint_path = Path(checkpoint_path)
         self.temperature = temperature
+        self.simulations = simulations
         self.min_move_delay_sec = min_move_delay_sec
         self.human_color: Player | None = None
         self.generation = 0
@@ -102,7 +126,9 @@ class AIGameController:
                 f"AI checkpoint is corrupt or incompatible: {self.checkpoint_path}. Start the "
                 "game with --checkpoint <path> to use another one (details in app.log)."
             ) from exc
-        self._adapter = ChessAIAdapter(predictor, temperature=self.temperature)
+        self._adapter = ChessAIAdapter(
+            predictor, temperature=self.temperature, simulations=self.simulations
+        )
 
     def start_game(self, human_color: Player | None) -> None:
         """Begin a session; ``None`` means both sides are human. Call :meth:`load` first for AI."""
@@ -117,6 +143,7 @@ class AIGameController:
         self.error = None
         if self._job is not None:
             self._job.future.cancel()  # Only stops a queued job; a running one goes stale.
+            self._job.stop.set()  # Ends a running search early.
 
     def is_ai_turn(self, gs: GameState) -> bool:
         """Whether the AI side is to move, including when the game has just ended."""
@@ -132,10 +159,15 @@ class AIGameController:
             return None
 
         if self._job is None:
+            stop = threading.Event()
+            moves = tuple(move.getChessNotation() for move in gs.moveLog)
             self._job = _Job(
-                future=self._executor.submit(_compute_uci_from_fen, self._adapter, gs.to_fen()),
+                future=self._executor.submit(
+                    _compute_uci, self._adapter, gs.startFen, moves, stop
+                ),
                 generation=self.generation,
                 dispatched_at=self._clock(),
+                stop=stop,
             )
             return None
 
@@ -151,12 +183,7 @@ class AIGameController:
         if exc is not None:
             return self._fail(f"{type(exc).__name__}: {exc}", exc)
         uci = job.future.result()
-        for move in gs.get_all_possible_moves():
-            if move.getChessNotation() == uci:
-                gs.makeMove(move)
-                log.info("AI played %s", uci)
-                return move
-        return self._fail(f"illegal move {uci}")
+        return _play_uci(gs, uci) or self._fail(f"illegal move {uci}")
 
     def _fail(self, message: str, exc: BaseException | None = None) -> None:
         """Record an error; ``update`` stays idle until undo or a new game clears it."""
