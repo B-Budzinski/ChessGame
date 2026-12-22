@@ -25,5 +25,6 @@ The model plays on intuition alone and ignores its own estimate of who is winnin
 ## Impact
 
 - New `src/ai/search.py` and `tests/test_search.py`; changes to `src/ai/game_controller.py`, `src/ai/arena.py`, `src/ai/eval_metrics.py`, `scripts/evaluate_model.py`, `main.py` and `README.md`.
+- `src/game_engine.py` no longer logs moves and endings; `main.py` logs the ones actually played.
 - No new dependencies, and no change to checkpoints or datasets.
 - Builds on `add-mate-in-one-check`.

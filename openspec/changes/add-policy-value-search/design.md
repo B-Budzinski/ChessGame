@@ -52,6 +52,11 @@ The prototype used `python-chess` boards, one network call per simulation, and t
 ### 7. Defaults
 - `--simulations` defaults to `0` in the game and the evaluator, so nothing changes until a budget is chosen. `add-difficulty-levels` picks budgets for players.
 
+### 8. Log only moves that are played
+- **Choice**: `GameState` stops logging turn changes, new states and game endings. The game logs each played move and how the game ended instead, for both players.
+- **Rationale**: the search makes and undoes thousands of moves per turn. Today every one would write to the console and `app.log`, including "Checkmate!" for games that never happened, and slow the search down. The mate-in-one check already causes a small version of this.
+- **Alternative**: switching logging off during a search. Rejected because the search runs in a thread, and that would also hide the main thread's messages.
+
 ## Risks / Trade-offs
 
 - [`GameState` search is slower than the prototype] → acceptance is at most 1.5 s per move at 200 simulations with the current checkpoint, measured outside the test suite. If it misses, profile before changing the approach.

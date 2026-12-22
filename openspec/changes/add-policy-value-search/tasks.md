@@ -2,6 +2,7 @@
 
 ## 1. Search
 
+- [ ] 1.0 Move turn and game-ending logs from `GameState` to the game, and verify with a test that an AI turn logs only the move played, and that a finished game logs its ending once
 - [ ] 1.1 Implement the PUCT search in `src/ai/search.py` over `GameState`, with win/draw/loss backup, exact scores for finished positions and a cancellation check, and verify with stub predictors in `tests/test_search.py`: budget limit, unchanged caller state, sign handling for both colors, avoiding a move that allows mate, preferring a won ending over a draw, repetition from game history, and cancellation
 - [ ] 1.2 Connect it to `ChessAIAdapter` with a `simulations` setting that samples from visit counts, and verify that `0` reproduces current moves for fixed seeds, temperature `0` returns the most visited move, and mate in one skips the search
 
