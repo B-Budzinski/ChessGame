@@ -3,15 +3,27 @@ Chess Game Main Module
 
 This is the main driver module responsible for:
 - Initializing the game window and resources
+- Showing the start menu and switching between it and the game
 - Handling user input (mouse clicks and keyboard commands)
 - Managing the game loop and state updates
 - Coordinating between UI rendering and game logic
 """
 
+import argparse
 import logging as log
+import math
+from pathlib import Path
+
 import pygame as p
 import src.game_engine as game_engine
-from src.constants import GameConstants, Square
+from src.ai.game_controller import (
+    DEFAULT_CHECKPOINT,
+    DEFAULT_TEMPERATURE,
+    AIGameController,
+    CheckpointError,
+)
+from src.constants import GameConstants, Player, Square
+from src.menu_state import AppScreen, MenuState, screen_to_logical
 from src.ui_renderer import UIRenderer
 from src.resource_manager import ResourceManager
 
@@ -26,8 +38,12 @@ log.basicConfig(
     ]
 )
 
-def handle_event(e, gs, ui_renderer, sqSelected, playerClicks):
-    """Process a single Pygame event and return (running, sqSelected, playerClicks)."""
+def handle_event(e, gs, ui_renderer, sqSelected, playerClicks, flip_board=False, controller=None):
+    """Process a single in-game Pygame event and return (running, sqSelected, playerClicks).
+
+    ``flip_board`` maps clicks for a board drawn from Black's side. ``controller`` blocks
+    clicks on the AI's turn and decides how many plies an undo takes back.
+    """
     running = True
     if e.type == p.QUIT:
         log.info("Game terminated by user")
@@ -35,13 +51,19 @@ def handle_event(e, gs, ui_renderer, sqSelected, playerClicks):
 
     # Mouse input handling
     elif e.type == p.MOUSEBUTTONDOWN:
+        if getattr(e, "button", 1) != 1:  # only the left button plays; the wheel is a button too
+            return running, sqSelected, playerClicks
         if gs.checkmate or gs.stalemate or gs.draw:
             log.debug("Ignoring mouse click in terminal game state")
+            return running, (), []
+        if controller is not None and controller.is_ai_turn(gs):
+            log.debug("Ignoring mouse click during the AI's turn")
             return running, (), []
 
         location = getattr(e, "pos", None) or p.mouse.get_pos()  # (x,y) location of mouse
         col = location[0] // int(GameConstants.SQ_SIZE)
         row = location[1] // int(GameConstants.SQ_SIZE)
+        row, col = screen_to_logical(row, col, flip_board)
 
         if sqSelected == (row, col):  # user clicked same square twice
             log.debug(f"Square deselected at position: ({row}, {col})")
@@ -61,6 +83,8 @@ def handle_event(e, gs, ui_renderer, sqSelected, playerClicks):
             if move.valid:
                 if move.isPawnPromotion:
                     promoted_piece = ui_renderer.show_promotion_dialog(gs.whiteToMove)
+                    if promoted_piece is None:  # dialog dismissed: don't play the move
+                        return running, (), []
                     move.promotedPiece = getattr(Square, promoted_piece)
                 gs.makeMove(move)
                 sqSelected = ()  # reset user clicks
@@ -75,53 +99,130 @@ def handle_event(e, gs, ui_renderer, sqSelected, playerClicks):
     elif e.type == p.KEYDOWN:
         if e.key == p.K_z:  # undo move on 'z' key press
             log.debug("Undo move requested")
-            gs.undoMove()
+            if controller is not None:
+                controller.undo(gs)
+            else:
+                gs.undoMove()
             sqSelected = ()
             playerClicks = []
 
     return running, sqSelected, playerClicks
 
 
-def main():
-    """
-    Main game loop and initialization.
-    
-    This function:
-    1. Initializes Pygame and creates the game window
-    2. Sets up the game state and UI components
-    3. Enters the main game loop to handle:
-       - User input (mouse clicks for moves, 'z' key for undo)
-       - Game state updates
-       - Screen rendering
-    4. Manages special game situations:
-       - Pawn promotion dialogs
-       - Move validation
-       - Game termination
-    """
-    p.init()
-    screen = p.display.set_mode((int(GameConstants.WIDTH), int(GameConstants.HEIGHT)))
-    clock = p.time.Clock()
-    screen.fill(p.Color("white"))
-    
-    gs = game_engine.GameState()
-    ui_renderer = UIRenderer(screen)
-    ResourceManager.load_images()
-    
-    running = True
-    sqSelected = ()  # no square selected initially, tracks last click (tuple: row, col)
-    playerClicks = []  # tracks player clicks for moves (two tuples: [(6,4), (4,4)])
-    log.info("Starting new chess game")
-    
-    while running:
-        for e in p.event.get():
-            running, sqSelected, playerClicks = handle_event(
-                e, gs, ui_renderer, sqSelected, playerClicks
+class ChessApp:
+    """Owns the window, the current screen (menu or game), and the live game state."""
+
+    def __init__(self, screen, controller):
+        self.controller = controller
+        self.ui_renderer = UIRenderer(screen)
+        self.menu = MenuState()
+        self.screen = AppScreen.MENU
+        self.running = True
+        self._reset_board()
+
+    def _reset_board(self):
+        self.gs = game_engine.GameState()
+        self.sqSelected = ()  # selected square in board coordinates (row, col)
+        self.playerClicks = []  # clicks forming a move, e.g. [(6,4), (4,4)]
+
+    @property
+    def flip_board(self):
+        return self.controller.human_color == Player.BLACK
+
+    def start_game(self):
+        """Start the game configured in the menu, or stay there if the AI is unavailable."""
+        human_color = self.menu.resolve_human_color()
+        if human_color is not None and not self.controller.is_loaded:
+            self.ui_renderer.draw_start_menu(self.menu, status="Loading AI model...")
+            p.display.flip()
+            try:
+                self.controller.load()
+            except CheckpointError as exc:
+                self.menu.error_message = str(exc)
+                return
+            finally:
+                # Loading blocks briefly; don't replay impatient clicks onto the board.
+                p.event.clear(p.MOUSEBUTTONDOWN)
+        self.menu.error_message = None
+        self._reset_board()
+        self.controller.start_game(human_color)
+        self.screen = AppScreen.PLAYING
+        log.info(f"Starting new chess game: {self.menu.mode}, human color: {human_color}")
+
+    def return_to_menu(self):
+        log.info("Returning to the start menu")
+        self.controller.cancel()
+        self._reset_board()
+        self.screen = AppScreen.MENU
+
+    def handle_event(self, e):
+        if e.type == p.QUIT:
+            log.info("Game terminated by user")
+            self.running = False
+        elif self.screen == AppScreen.MENU:
+            if self.menu.handle_event(e):
+                self.start_game()
+        elif e.type == p.KEYDOWN and e.key == p.K_ESCAPE:
+            self.return_to_menu()
+        else:
+            _, self.sqSelected, self.playerClicks = handle_event(
+                e, self.gs, self.ui_renderer, self.sqSelected, self.playerClicks,
+                flip_board=self.flip_board, controller=self.controller,
             )
-        
-        # Update display
-        ui_renderer.draw_game_state(gs, sqSelected)
-        clock.tick(int(GameConstants.MAX_FPS))
+
+    def tick(self):
+        """Run one frame: handle pending events, advance the AI, and redraw."""
+        for e in p.event.get():
+            self.handle_event(e)
+            if not self.running:
+                return
+        if self.screen == AppScreen.PLAYING:
+            self.controller.update(self.gs)
+            self.ui_renderer.draw_game_state(
+                self.gs,
+                self.sqSelected,
+                flip_board=self.flip_board,
+                ai_thinking=self.controller.thinking,
+                ai_error=self.controller.error,
+            )
+        else:
+            self.ui_renderer.draw_start_menu(self.menu)
         p.display.flip()
+
+
+def _temperature(text):
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number >= 0, got {text}")
+    return value
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Play chess against a friend or the AI.")
+    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT,
+                        help="AI model checkpoint (default: %(default)s)")
+    parser.add_argument("--temperature", type=_temperature, default=DEFAULT_TEMPERATURE,
+                        help="AI move variety; 0 always plays its top move (default: %(default)s)")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    """Parse command-line options, open the window, and run the menu/game loop."""
+    args = parse_args(argv)
+    p.init()
+    controller = AIGameController(args.checkpoint, temperature=args.temperature)
+    try:
+        screen = p.display.set_mode((int(GameConstants.WIDTH), int(GameConstants.HEIGHT)))
+        p.display.set_caption("Chess")
+        ResourceManager.load_images()
+        clock = p.time.Clock()
+        app = ChessApp(screen, controller)
+        while app.running:
+            app.tick()
+            clock.tick(int(GameConstants.MAX_FPS))
+    finally:
+        controller.shutdown()
+        p.quit()
 
 if __name__ == "__main__":
     main()
