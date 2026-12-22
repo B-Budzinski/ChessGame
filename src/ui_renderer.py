@@ -125,8 +125,8 @@ class UIRenderer:
             surface = p.font.Font(None, size).render(text, True, p.Color(color))
             self.screen.blit(surface, surface.get_rect(**anchor))
 
-        draw_label("Chess", 64, "black", center=(center_x, 60))
-        labelled_rows = {"MODE": "Game mode", "SIDE": "Play as"}
+        draw_label("Chess", 64, "black", center=(center_x, 44))
+        labelled_rows = {"MODE": "Game mode", "SIDE": "Play as", "LEVEL": "Level"}
         for button in menu_state.buttons():
             label = labelled_rows.pop(button.row.name, None)
             if label:
@@ -151,7 +151,7 @@ class UIRenderer:
             lines = self._wrap_text(notice, p.font.Font(None, 24), 440, 5)
             for i, line in enumerate(lines):
                 draw_label(line, 24, "gray30" if status else "darkred",
-                           midtop=(center_x, 366 + i * 21))
+                           midtop=(center_x, 374 + i * 21))
         draw_label("Arrow keys: choose    Enter: start    In game: Z undo, Esc menu", 20, "gray40",
                    midbottom=(center_x, int(GameConstants.HEIGHT) - 12))
 

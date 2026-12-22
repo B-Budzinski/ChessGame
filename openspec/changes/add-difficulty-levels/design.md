@@ -19,9 +19,10 @@
 | --- | --- | --- | --- |
 | Casual | `checkpoints/lichess-1000-1500/best.pt` | 0 | 0.5 |
 | Club | `checkpoints/lichess-1000-1500/best.pt` | 50 | 0.5 |
-| Expert | `checkpoints/lichess-1000-1500/best.pt` | 200, then tuned | 0.5 |
+| Expert | `checkpoints/lichess-1000-1500/best.pt` | 200 | 0.5 |
 
-- Expert's budget is tuned until it scores 45-55% against Stockfish at `UCI_Elo` 2000. With the finished search, 50 simulations measured about 1655 and 200 about 1880, so Expert probably needs more than 200.
+- Measured against Stockfish 19 with the final search code: no search is about 1330-1350, 50 simulations 1655 (95% range 1586-1723), and 200 simulations 1879 (1828-1930).
+- The user accepted Expert at 200 simulations, about 0.6 s per move, on 2026-12-22. Tuning it towards 2000 is left for later.
 - `train-club-model` later decides whether Club and Expert switch to its checkpoint.
 
 ### 2. Cache one predictor per checkpoint

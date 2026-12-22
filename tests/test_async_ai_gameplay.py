@@ -16,6 +16,7 @@ import torch
 import main as chess_main
 from src.ai.board_encoder import ENCODING_VERSION
 from src.ai.game_controller import AIGameController
+from src.ai.levels import LEVELS, Level, LevelSettings
 from src.ai.model import CHECKPOINT_SCHEMA_VERSION, ModelConfig, TorchPolicyValuePredictor
 from src.ai.move_codec import VOCAB_SIZE, encode_uci_move
 from src.ai.network import ChessSEResNet
@@ -318,6 +319,115 @@ def test_undo_in_human_vs_human_takes_back_one_ply(start):
     assert moves(app) == ["e2e4"] and not app.controller.thinking
 
 
+# --- Difficulty levels --------------------------------------------------------------------
+
+
+class CountingPredictor:
+    """Knows nothing about chess; counts the positions it is asked about."""
+
+    def __init__(self, path):
+        self.path = path
+        self.calls = 0
+
+    def predict(self, board_tensor):
+        self.calls += 1
+        return np.zeros(VOCAB_SIZE, dtype=np.float32), np.array([0.3, 0.4, 0.3])
+
+
+def level_controller(tmp_path, files, **kwargs):
+    """Controller with 0, 6 and 12 simulations; returns it and the predictors it loads."""
+    loaded = []
+
+    def load(path):
+        loaded.append(CountingPredictor(path))
+        return loaded[-1]
+
+    for name in files:
+        (tmp_path / name).touch()
+    levels = {
+        level: LevelSettings(tmp_path / name, simulations, temperature)
+        for level, name, simulations, temperature in zip(Level, files, (0, 6, 12), (0.1, 0.2, 0.3))
+    }
+    controller = AIGameController(
+        levels=levels, load_predictor=load, min_move_delay_sec=0.0, **kwargs
+    )
+    return controller, loaded
+
+
+def play_level(app, level):
+    """From the menu, start a game at ``level`` and return the adapter that replied."""
+    app.handle_event(menu_click(app.menu, level.value))
+    app.handle_event(key(p.K_RETURN))
+    assert app.screen == AppScreen.PLAYING
+    play(app, "e2e4")
+    finish_job(app)
+    assert len(moves(app)) == 2
+    app.handle_event(key(p.K_ESCAPE))
+    return app.controller._adapter
+
+
+def test_shipped_levels():
+    assert [(level.value, s.simulations, s.temperature) for level, s in LEVELS.items()] == [
+        ("Casual", 0, 0.5),
+        ("Club", 50, 0.5),
+        ("Expert", 200, 0.5),
+    ]
+    assert {str(s.checkpoint) for s in LEVELS.values()} == {
+        "checkpoints/lichess-1000-1500/best.pt"
+    }
+
+
+def test_each_level_plays_with_its_own_model_and_budget(start, tmp_path):
+    files = ["casual.pt", "club.pt", "expert.pt"]
+    controller, loaded = level_controller(tmp_path, files)
+    app = start(None, controller=controller)
+    app.handle_event(key(p.K_ESCAPE))
+    calls = []
+    for level, name, temperature in zip(Level, files, (0.1, 0.2, 0.3)):
+        adapter = play_level(app, level)
+        assert adapter.predictor.path == tmp_path / name
+        assert adapter.temperature == temperature
+        calls.append(adapter.predictor.calls)
+    assert calls[0] == 1  # No search: only the position to move in.
+    assert 1 < calls[1] <= 7 < calls[2] <= 13
+    play_level(app, Level.CASUAL)
+    assert [predictor.path.name for predictor in loaded] == files  # Each was loaded once.
+
+
+def test_levels_sharing_a_model_load_it_once(start, tmp_path):
+    controller, loaded = level_controller(tmp_path, ["same.pt"] * 3)
+    app = start(None, controller=controller)
+    app.handle_event(key(p.K_ESCAPE))
+    budgets = [play_level(app, level).simulations for level in Level]
+    assert budgets == [0, 6, 12] and len(loaded) == 1
+
+
+@pytest.mark.parametrize("option", ["checkpoint", "simulations", "temperature"])
+def test_override_replaces_one_setting_in_every_level(start, tmp_path, option):
+    files = ["casual.pt", "club.pt", "expert.pt"]
+    other = tmp_path / "other.pt"
+    other.touch()
+    override = {
+        "checkpoint": {"checkpoint_path": other},
+        "simulations": {"simulations": 0},  # Falsy values must count as given.
+        "temperature": {"temperature": 0.0},
+    }[option]
+    controller, _ = level_controller(tmp_path, files, **override)
+    app = start(None, controller=controller)
+    app.handle_event(key(p.K_ESCAPE))
+    adapters = [play_level(app, level) for level in Level]
+
+    expected = {
+        "checkpoint": [tmp_path / name for name in files],
+        "simulations": [0, 6, 12],
+        "temperature": [0.1, 0.2, 0.3],
+    }
+    expected[option] = [{"checkpoint": other, "simulations": 0, "temperature": 0.0}[option]] * 3
+    assert [a.predictor.path for a in adapters] == expected["checkpoint"]
+    assert [a.simulations for a in adapters] == expected["simulations"]
+    assert [a.temperature for a in adapters] == expected["temperature"]
+
+
 # --- Failures -----------------------------------------------------------------------------
 
 
@@ -520,12 +630,12 @@ def test_full_lifecycle_with_real_checkpoint(start, tiny_checkpoint):
     tick(app, key(p.K_z))
     assert len(app.gs.moveLog) == 1
 
-    adapter = controller._adapter
+    predictor = controller._adapter.predictor
     tick(app, key(p.K_ESCAPE))
     assert app.screen == AppScreen.MENU
     tick(app, key(p.K_RETURN))
     assert app.screen == AppScreen.PLAYING and app.gs.to_fen() == START_FEN
-    assert controller._adapter is adapter  # The model is not loaded again.
+    assert controller._adapter.predictor is predictor  # The model is not loaded again.
     tick(app, p.event.Event(p.QUIT))
     assert app.running is False
 

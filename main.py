@@ -17,9 +17,6 @@ from pathlib import Path
 import pygame as p
 import src.game_engine as game_engine
 from src.ai.game_controller import (
-    DEFAULT_CHECKPOINT,
-    DEFAULT_SIMULATIONS,
-    DEFAULT_TEMPERATURE,
     AIGameController,
     CheckpointError,
 )
@@ -148,11 +145,11 @@ class ChessApp:
     def start_game(self):
         """Start the game configured in the menu, or stay there if the AI is unavailable."""
         human_color = self.menu.resolve_human_color()
-        if human_color is not None and not self.controller.is_loaded:
+        if human_color is not None and not self.controller.is_loaded(self.menu.level):
             self.ui_renderer.draw_start_menu(self.menu, status="Loading AI model...")
             p.display.flip()
             try:
-                self.controller.load()
+                self.controller.load(self.menu.level)
             except CheckpointError as exc:
                 self.menu.error_message = str(exc)
                 return
@@ -161,9 +158,10 @@ class ChessApp:
                 p.event.clear(p.MOUSEBUTTONDOWN)
         self.menu.error_message = None
         self._reset_board()
-        self.controller.start_game(human_color)
+        self.controller.start_game(human_color, self.menu.level)
         self.screen = AppScreen.PLAYING
-        log.info(f"Starting new chess game: {self.menu.mode}, human color: {human_color}")
+        level = "" if human_color is None else f", level: {self.menu.level}"
+        log.info(f"Starting new chess game: {self.menu.mode}, human color: {human_color}{level}")
 
     def return_to_menu(self):
         log.info("Returning to the start menu")
@@ -224,13 +222,15 @@ def _simulations(text):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Play chess against a friend or the AI.")
-    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT,
-                        help="AI model checkpoint (default: %(default)s)")
-    parser.add_argument("--temperature", type=_temperature, default=DEFAULT_TEMPERATURE,
-                        help="AI move variety; 0 always plays its top move (default: %(default)s)")
-    parser.add_argument("--simulations", type=_simulations, default=DEFAULT_SIMULATIONS,
-                        help="positions the AI looks ahead per move; more is stronger but slower, "
-                             "0 plays on intuition alone (default: %(default)s)")
+    parser.add_argument("--checkpoint", type=Path,
+                        help="AI model checkpoint for every level (default: the level's own)")
+    parser.add_argument("--temperature", type=_temperature,
+                        help="AI move variety for every level; 0 always plays its top move "
+                             "(default: the level's own)")
+    parser.add_argument("--simulations", type=_simulations,
+                        help="positions the AI looks ahead per move, for every level; more is "
+                             "stronger but slower, 0 plays on intuition alone (default: the "
+                             "level's own)")
     return parser.parse_args(argv)
 
 

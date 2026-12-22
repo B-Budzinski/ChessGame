@@ -8,6 +8,7 @@ from typing import Optional
 
 import pygame as p
 
+from src.ai.levels import Level
 from src.constants import GameConstants, Player
 
 
@@ -34,6 +35,7 @@ class MenuRow(Enum):
 
     MODE = auto()
     SIDE = auto()
+    LEVEL = auto()
     START = auto()
 
 
@@ -52,7 +54,7 @@ class MenuButton:
     """One clickable menu option; ``value`` is ``None`` for the start button."""
 
     row: MenuRow
-    value: GameMode | SideChoice | None
+    value: GameMode | SideChoice | Level | None
     label: str
     rect: p.Rect
 
@@ -60,7 +62,7 @@ class MenuButton:
 _BUTTON_HEIGHT = 44
 _BUTTON_GAP = 12
 _ROW_WIDTH = 420
-_ROW_TOPS = {MenuRow.MODE: 134, MenuRow.SIDE: 224, MenuRow.START: 304}
+_ROW_TOPS = {MenuRow.MODE: 104, MenuRow.SIDE: 180, MenuRow.LEVEL: 256, MenuRow.START: 318}
 
 
 def _row_buttons(row: MenuRow, options: list) -> list[MenuButton]:
@@ -83,11 +85,12 @@ class MenuState:
 
     mode: GameMode = GameMode.HUMAN_VS_AI
     side_choice: SideChoice = SideChoice.WHITE
+    level: Level = Level.CASUAL
     error_message: Optional[str] = None
     focus: MenuRow = MenuRow.MODE
 
     def rows(self) -> list[MenuRow]:
-        """Rows that are currently usable: the side only matters against the AI."""
+        """Rows that are currently usable: side and level only matter against the AI."""
         if self.mode == GameMode.HUMAN_VS_AI:
             return list(MenuRow)
         return [MenuRow.MODE, MenuRow.START]
@@ -97,12 +100,15 @@ class MenuState:
         options = {
             MenuRow.MODE: [(mode, mode.value) for mode in GameMode],
             MenuRow.SIDE: [(side, side.value) for side in SideChoice],
+            MenuRow.LEVEL: [(level, level.value) for level in Level],
             MenuRow.START: [(None, "Start Game")],
         }
         return [button for row in self.rows() for button in _row_buttons(row, options[row])]
 
     def is_selected(self, button: MenuButton) -> bool:
-        return button.value is not None and button.value in (self.mode, self.side_choice)
+        return button.value is not None and button.value in (
+            self.mode, self.side_choice, self.level
+        )
 
     def handle_event(self, e: p.event.Event) -> bool:
         """Apply a mouse or keyboard event; return ``True`` when a game should start."""
@@ -122,21 +128,26 @@ class MenuState:
                 step = 1 if e.key == p.K_DOWN else -1
                 self.focus = rows[(rows.index(self.focus) + step) % len(rows)]
             elif e.key in (p.K_LEFT, p.K_RIGHT) and self.focus != MenuRow.START:
-                current: GameMode | SideChoice = (
-                    self.mode if self.focus == MenuRow.MODE else self.side_choice
-                )
+                current: GameMode | SideChoice | Level = {
+                    MenuRow.MODE: self.mode,
+                    MenuRow.SIDE: self.side_choice,
+                    MenuRow.LEVEL: self.level,
+                }[self.focus]
                 values = list(type(current))
                 step = 1 if e.key == p.K_RIGHT else -1
                 self._select(values[(values.index(current) + step) % len(values)])
         return False
 
-    def _select(self, value: GameMode | SideChoice) -> None:
-        if isinstance(value, GameMode):
-            if value != self.mode:
-                self.error_message = None  # The notice was about the other mode.
-            self.mode = value
-        else:
+    def _select(self, value: GameMode | SideChoice | Level) -> None:
+        if isinstance(value, SideChoice):
             self.side_choice = value
+            return
+        if value not in (self.mode, self.level):
+            self.error_message = None  # The notice was about the other mode or level.
+        if isinstance(value, Level):
+            self.level = value
+        else:
+            self.mode = value
 
     def resolve_human_color(self, rng: random.Random | None = None) -> Player | None:
         """Return the human's color against the AI, or ``None`` for a two-player game."""
