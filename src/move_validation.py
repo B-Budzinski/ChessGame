@@ -94,64 +94,63 @@ class PawnMoveValidator(MoveValidator):
     """
     def validate(self, move) -> bool:
         if self._is_friendly_piece_at_destination(move):
-            log.debug("Pawn validation failed: friendly piece at destination")
             return False
-            
+
         piece_color = Square(move.pieceMoved)[0]
         direction = 1 if piece_color == Player.BLACK else -1
-        log.debug(f"Pawn validation: piece_color={piece_color}, direction={direction}")
-        
-        # Check for pawn promotion
-        if (piece_color == Player.WHITE and move.endRow == BoardPositions.EIGHTH_RANK) or \
-           (piece_color == Player.BLACK and move.endRow == BoardPositions.FIRST_RANK):
-            move.isPawnPromotion = True
-            log.debug("Pawn validation: promotion detected")
-        
+
+        is_promo_rank = (
+            (piece_color == Player.WHITE and move.endRow == BoardPositions.EIGHTH_RANK)
+            or (piece_color == Player.BLACK and move.endRow == BoardPositions.FIRST_RANK)
+        )
+        if move.promotedPiece is not None:
+            valid_promos = (
+                (Square.wQ, Square.wR, Square.wB, Square.wN)
+                if piece_color == Player.WHITE
+                else (Square.bQ, Square.bR, Square.bB, Square.bN)
+            )
+            if not is_promo_rank or move.promotedPiece not in valid_promos:
+                return False
+        move.isPawnPromotion = is_promo_rank
+
         # Normal one-square move
         if move.pieceCaptured == Square.EMPTY and (
             (move.startRow + direction, move.startCol) == (move.endRow, move.endCol)
         ):
-            log.debug("Pawn validation: valid one-square move")
             return True
-            
+
         # Initial two-square move
-        log.debug(f"Pawn validation: checking two-square move - startRow={move.startRow}, WHITE_PAWN_RANK={BoardPositions.WHITE_PAWN_RANK}")
         if move.pieceCaptured == Square.EMPTY and (
-            ((piece_color == Player.WHITE and move.startRow == BoardPositions.WHITE_PAWN_RANK) or 
-             (piece_color == Player.BLACK and move.startRow == BoardPositions.BLACK_PAWN_RANK))
+            (piece_color == Player.WHITE and move.startRow == BoardPositions.WHITE_PAWN_RANK)
+            or (piece_color == Player.BLACK and move.startRow == BoardPositions.BLACK_PAWN_RANK)
         ):
             target_row = move.startRow + MoveRules.PAWN_FIRST_MOVE * direction
-            log.debug(f"Pawn validation: two-square move - target_row={target_row}, endRow={move.endRow}")
             if (target_row, move.startCol) == (move.endRow, move.endCol):
-                # Check if the intermediate square is empty
                 intermediate_row = move.startRow + direction
-                log.debug(f"Pawn validation: checking intermediate square at row {intermediate_row}")
                 if move.board[intermediate_row][move.startCol] != Square.EMPTY:
-                    log.debug("Pawn validation: intermediate square blocked")
                     return False
-                log.debug("Pawn validation: valid two-square move")
                 return True
-            
+
         # Regular capture moves
         if move.pieceCaptured != Square.EMPTY and (
-            (move.startRow + MoveRules.PAWN_REGULAR_MOVE * direction, move.startCol - 1) == (move.endRow, move.endCol) or
-            (move.startRow + MoveRules.PAWN_REGULAR_MOVE * direction, move.startCol + 1) == (move.endRow, move.endCol)
+            (move.startRow + MoveRules.PAWN_REGULAR_MOVE * direction, move.startCol - 1) == (move.endRow, move.endCol)
+            or (move.startRow + MoveRules.PAWN_REGULAR_MOVE * direction, move.startCol + 1) == (move.endRow, move.endCol)
         ):
-            log.debug("Pawn validation: valid capture move")
             return True
-            
+
         # En passant
-        if hasattr(move.gameState, 'enPassantPossible') and move.gameState.enPassantPossible:
+        if hasattr(move.gameState, "enPassantPossible") and move.gameState.enPassantPossible:
             enPassant_row, enPassant_col = move.gameState.enPassantPossible
             if (move.endRow, move.endCol) == (enPassant_row, enPassant_col):
-                if abs(move.startCol - move.endCol) == MoveRules.PAWN_REGULAR_MOVE and \
-                   move.endRow == move.startRow + direction:
+                if (
+                    abs(move.startCol - move.endCol) == MoveRules.PAWN_REGULAR_MOVE
+                    and move.endRow == move.startRow + direction
+                ):
                     move.isEnPassant = True
                     move.enPassantCaptureRow = move.startRow
                     move.enPassantCaptureCol = move.endCol
-                    log.debug("Pawn validation: valid en passant move")
                     return True
-        log.debug("Pawn validation: no valid move found")
+
         return False
 
 class RookMoveValidator(MoveValidator):
@@ -254,15 +253,20 @@ class KingMoveValidator(MoveValidator):
             if move.startCol != BoardPositions.KING_START_FILE:
                 return False
                 
-            # Check castling rights
-            if (is_white and not move.gameState.castlingRights.white_can_castle) or \
-               (not is_white and not move.gameState.castlingRights.black_can_castle):
+            # Check castling rights for the specific wing
+            cr = move.gameState.castlingRights
+            if is_white:
+                has_right = cr.wks if is_kingside else cr.wqs
+            else:
+                has_right = cr.bks if is_kingside else cr.bqs
+            if not has_right:
                 return False
-            
-            # Check if squares between king and rook are empty
+
+            # Check if all squares strictly between king and rook are empty
+            # Kingside: cols 5, 6 (f, g); Queenside: cols 1, 2, 3 (b, c, d)
             rook_col = BoardPositions.KINGSIDE_ROOK_FILE if is_kingside else BoardPositions.QUEENSIDE_ROOK_FILE
-            path = self._get_path_positions(move)
-            if not self._is_path_clear(move, path):
+            between_cols = (5, 6) if is_kingside else (1, 2, 3)
+            if any(move.board[move.startRow][c] != Square.EMPTY for c in between_cols):
                 return False
                 
             # Verify rook presence

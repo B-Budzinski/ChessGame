@@ -40,6 +40,14 @@ class UIRenderer:
             self.draw_text(text)
         elif gs.stalemate:
             self.draw_text("Stalemate!")
+        elif getattr(gs, "draw", False):
+            draw_messages = {
+                "fifty-move-rule": "Draw by 50-move rule!",
+                "threefold-repetition": "Draw by threefold repetition!",
+                "insufficient-material": "Draw by insufficient material!",
+                "stalemate": "Stalemate!",
+            }
+            self.draw_text(draw_messages.get(gs.drawReason, "Draw!"))
         elif gs.in_check:
             text = f"{'White' if gs.whiteToMove else 'Black'} is in check!"
             self.draw_text(text)
