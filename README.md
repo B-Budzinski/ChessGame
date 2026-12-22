@@ -144,7 +144,7 @@ uv run --group train python scripts/evaluate_model.py \
 
 Only `uci` needs an external engine. Stockfish accepts `--uci-elo` from 1320 to 3190; for a weaker opponent, use a small `--uci-nodes` value instead. When the opponent's rating is known, from `--uci-elo` or `--opponent-elo`, the model's own rating is reported too.
 
-`--simulations N` makes the evaluated model look ahead `N` positions before each move, as in the game. It applies to matches and to move matching, where moves are then ranked by how often the search visited them; policy loss and win/draw/loss scores still describe the network alone. Searching is many times slower, so also use a smaller `--max-samples` (for example 2000), and `--workers` to play several match games at the same time:
+`--simulations N` makes the evaluated model look ahead `N` positions before each move, as in the game. It applies to matches and to move matching, where moves are then ranked by how often the search visited them, with moves it found to allow mate in one last; policy loss and win/draw/loss scores still describe the network alone. Searching is many times slower, so also use a smaller `--max-samples` (for example 2000), and `--workers` to play several match games at the same time:
 
 ```bash
 uv run --group train python scripts/evaluate_model.py \

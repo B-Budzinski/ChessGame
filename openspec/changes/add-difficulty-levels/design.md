@@ -21,7 +21,7 @@
 | Club | `checkpoints/lichess-1000-1500/best.pt` | 50 | 0.5 |
 | Expert | `checkpoints/lichess-1000-1500/best.pt` | 200, then tuned | 0.5 |
 
-- Expert's budget is tuned until it scores 45-55% against Stockfish at `UCI_Elo` 2000. In the prototype, 50 simulations implied about 1670 and 200 about 1980.
+- Expert's budget is tuned until it scores 45-55% against Stockfish at `UCI_Elo` 2000. With the finished search, 50 simulations measured about 1655 and 200 about 1880, so Expert probably needs more than 200.
 - `train-club-model` later decides whether Club and Expert switch to its checkpoint.
 
 ### 2. Cache one predictor per checkpoint
