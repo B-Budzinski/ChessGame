@@ -116,6 +116,15 @@ def compute_masked_policy_probs(
     return probs
 
 
+def _gives_checkmate(gs: GameState, move: Move) -> bool:
+    """Whether the legal ``move`` ends the game by checkmate. Leaves ``gs`` as it was."""
+    gs.makeMove(move)
+    try:
+        return gs.checkmate
+    finally:
+        gs.undoMove()
+
+
 class ChessAIAdapter:
     """Runtime wrapper connecting a :class:`PolicyValuePredictor` to :class:`GameState`."""
 
@@ -145,7 +154,10 @@ class ChessAIAdapter:
         top_p: float | None = None,
         rng: np.random.Generator | random.Random | None = None,
     ) -> AIMoveDecision:
-        """Encode ``gs``, mask illegal logits to ``-inf``, and sample a legal :class:`Move`."""
+        """Play the highest-logit mate in one if there is one, else sample a legal :class:`Move`.
+
+        ``gs`` is explored in place and restored before returning.
+        """
         legal_moves = gs.get_all_possible_moves()
         if gs.checkmate or gs.stalemate or not legal_moves:
             raise ValueError("Cannot select an AI move in a terminal position with no legal moves")
@@ -172,8 +184,13 @@ class ChessAIAdapter:
             top_p=eff_top_p,
         )
 
-        if eff_temp == 0.0:
+        mating_indices = [idx for idx, move in index_to_move.items() if _gives_checkmate(gs, move)]
+        if mating_indices:
+            action_index = max(mating_indices, key=lambda idx: policy_logits[idx])
+            probability = 1.0
+        elif eff_temp == 0.0:
             action_index = int(np.argmax(probs))
+            probability = float(probs[action_index])
         else:
             nonzero_indices = np.flatnonzero(probs > 0.0)
             nonzero_probs = probs[nonzero_indices]
@@ -185,6 +202,7 @@ class ChessAIAdapter:
                 len(nonzero_indices) - 1,
             )
             action_index = int(nonzero_indices[choice_pos])
+            probability = float(probs[action_index])
 
         selected_move = index_to_move[action_index]
         decoded_uci = decode_move_index(action_index, gs)
@@ -194,6 +212,6 @@ class ChessAIAdapter:
             move=selected_move,
             uci=decoded_uci,
             action_index=action_index,
-            probability=float(probs[action_index]),
+            probability=probability,
             wdl_probs=wdl_probs,
         )

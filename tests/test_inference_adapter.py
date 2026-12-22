@@ -87,6 +87,85 @@ def test_zero_temperature_selects_highest_legal_logit_deterministically():
     assert decision.wdl_probs[2] > decision.wdl_probs[1] > decision.wdl_probs[0]
 
 
+def _adapter_preferring(gs: GameState, logits_by_uci: dict[str, float]) -> ChessAIAdapter:
+    """Adapter whose policy gives the listed moves these logits and every other move -50."""
+    logits = np.full(VOCAB_SIZE, -50.0, dtype=np.float32)
+    for uci, logit in logits_by_uci.items():
+        logits[encode_uci_move(uci, white_to_move=gs.whiteToMove)] = logit
+    wdl = np.array([0.15, 0.25, 0.60], dtype=np.float32)
+    return ChessAIAdapter(FixedLogitPredictor(logits, wdl))
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.5])
+@pytest.mark.parametrize(
+    ("fen", "logits", "expected"),
+    [
+        pytest.param("6k1/5ppp/8/8/8/8/8/R3K3 w Q - 0 1", {"e1c1": 50.0}, "a1a8", id="white"),
+        pytest.param("r3k3/8/8/8/8/8/5PPP/6K1 b q - 0 1", {"e8c8": 50.0}, "a8a1", id="black"),
+        # Of the four promotions, only the knight mates.
+        pytest.param("6br/5Ppk/7p/8/8/8/8/K7 w - - 0 1", {"f7f8q": 50.0}, "f7f8n", id="promotion"),
+        # Promoting to a queen or a rook mates.
+        pytest.param(
+            "7k/4P1pp/8/8/8/8/8/K7 w - - 0 1",
+            {"e7e8n": 50.0, "e7e8q": -9.0, "e7e8r": -8.0},
+            "e7e8r",
+            id="several-mates",
+        ),
+        # The preferred move is stalemate.
+        pytest.param("k7/8/1K6/8/8/8/8/2Q5 w - - 0 1", {"c1c7": 50.0}, "c1c8", id="stalemate"),
+    ],
+)
+def test_mate_in_one_is_always_played(fen, logits, expected, temperature):
+    gs = GameState.from_fen(fen)
+    adapter = _adapter_preferring(gs, logits)
+
+    decision = adapter.select_move(gs, temperature=temperature, rng=np.random.default_rng(0))
+
+    assert decision.uci == decision.move.getChessNotation() == expected
+    assert decision.action_index == encode_uci_move(expected, white_to_move=gs.whiteToMove)
+    assert decision.probability == 1.0
+    np.testing.assert_allclose(decision.wdl_probs, [0.15, 0.25, 0.60], atol=1e-6)
+    gs.makeMove(decision.move)
+    assert gs.checkmate
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.5])
+def test_stalemating_move_does_not_count_as_mate(temperature):
+    """Several legal moves stalemate and none mates, so the policy still decides."""
+    gs = GameState.from_fen("7k/5Q2/8/6K1/8/8/8/8 w - - 0 1")
+    adapter = _adapter_preferring(gs, {"f7e7": 50.0})
+    assert adapter.select_move(gs, temperature=temperature).uci == "f7e7"
+
+
+@pytest.mark.parametrize(
+    ("fen", "history", "expected"),
+    [
+        pytest.param(
+            "6k1/5ppp/8/8/8/8/8/R3K3 w Q - 7 20", "e1e2 g8f8 e2e1 f8g8", "a1a8", id="mate"
+        ),
+        # Castling both ways, rook captures, and en passant are legal; nothing mates.
+        pytest.param("r3k2r/3p4/8/4P3/8/8/8/R3K2R b KQkq - 3 9", "d7d5", "e5d6", id="no-mate"),
+    ],
+)
+def test_selecting_a_move_leaves_the_game_state_unchanged(fen, history, expected):
+    gs = GameState.from_fen(fen)
+    for uci in history.split():
+        gs.makeMove(next(m for m in gs.get_all_possible_moves() if m.getChessNotation() == uci))
+    adapter = _adapter_preferring(gs, {expected: 50.0})
+
+    def snapshot():
+        return (
+            gs.to_fen(),
+            list(gs.moveLog),
+            dict(gs.positionCounts),
+            (gs.in_check, gs.checkmate, gs.stalemate, gs.draw, gs.drawReason),
+        )
+
+    before = snapshot()
+    assert adapter.select_move(gs).uci == expected
+    assert snapshot() == before
+
+
 def test_seeded_temperature_and_top_p_sampling_reproducibility():
     """Seeded sampling reproduces exact move sequences and respects nucleus top_p cutoff."""
     gs = GameState()
