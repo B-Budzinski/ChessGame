@@ -10,7 +10,7 @@ Given raw policy logits of length `4,672`, a 3-way win/draw/loss value vector, a
 - **THEN** the adapter assigns zero probability to all illegal indices and returns a legal move from the active position
 
 #### Scenario: Zero temperature selects highest-logit legal move deterministically
-- **WHEN** move selection runs with `temperature = 0.0` on a position with distinct legal move logits and no mate in one
+- **WHEN** move selection runs with `temperature = 0.0` and search disabled (a budget of `0` simulations) on a position with distinct legal move logits and no mate in one
 - **THEN** the adapter deterministically returns the legal move corresponding to the maximum legal logit alongside normalized win/draw/loss probabilities
 
 #### Scenario: Mate in one is always played
