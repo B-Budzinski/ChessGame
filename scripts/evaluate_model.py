@@ -18,6 +18,7 @@ from tqdm import tqdm
 from src.ai.arena import (
     DEFAULT_MAX_PLIES,
     OPENING_BOOK,
+    ArenaError,
     ArenaOpponent,
     CheckpointOpponent,
     EngineUnavailableError,
@@ -134,26 +135,39 @@ def _build_opponent(args: argparse.Namespace) -> ArenaOpponent:
     )
 
 
-def _run_match(args: argparse.Namespace, opponent: ArenaOpponent) -> dict[str, Any]:
-    model = CheckpointOpponent.from_checkpoint(
-        args.checkpoint, temperature=args.temperature, top_p=args.top_p
-    )
+def _run_match(
+    args: argparse.Namespace, model: ArenaOpponent, opponent: ArenaOpponent, report: dict[str, Any]
+) -> None:
+    """Play the match. Games finished before a failure are still saved and summarized."""
+    records: list[GameRecord] = []
     with tqdm(total=args.num_games, unit="game", disable=not sys.stderr.isatty()) as progress:
 
-        def advance(_: GameRecord) -> None:
+        def record_game(record: GameRecord) -> None:
+            records.append(record)
             progress.update()
 
-        records = play_match(
-            model,
-            opponent,
-            num_games=args.num_games,
-            max_plies=args.max_plies,
-            seed=args.seed,
-            on_game=advance,
-        )
-    if args.output_pgn:
-        write_pgn(records, args.output_pgn)
+        try:
+            play_match(
+                model,
+                opponent,
+                num_games=args.num_games,
+                max_plies=args.max_plies,
+                seed=args.seed,
+                on_game=record_game,
+            )
+        finally:
+            if args.output_pgn:
+                write_pgn(records, args.output_pgn)
+            report["match"] = _match_report(args, model, opponent, records)
+            _write_report(args, report)
 
+
+def _match_report(
+    args: argparse.Namespace,
+    model: ArenaOpponent,
+    opponent: ArenaOpponent,
+    records: Sequence[GameRecord],
+) -> dict[str, Any]:
     opponent_elo = args.opponent_elo
     # A node limit changes the engine's strength, so its Elo setting no longer anchors it.
     if opponent_elo is None and args.opponent == "uci" and args.uci_nodes is None:
@@ -163,8 +177,15 @@ def _run_match(args: argparse.Namespace, opponent: ArenaOpponent) -> dict[str, A
         "opponent": opponent.name,
         "seed": args.seed,
         "max_plies": args.max_plies,
-        **summarize_match(records, opponent_elo),
+        "complete": len(records) == args.num_games,
+        **(summarize_match(records, opponent_elo) if records else {"games": 0}),
     }
+
+
+def _write_report(args: argparse.Namespace, report: dict[str, Any]) -> None:
+    if args.output_json:
+        text = json.dumps(report, indent=2, allow_nan=False)
+        args.output_json.write_text(text + "\n", encoding="utf-8")
 
 
 def _format_dataset(metrics: dict[str, Any]) -> str:
@@ -224,36 +245,53 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--opponent checkpoint requires --opponent-checkpoint")
     if args.num_games < 2 or args.num_games % 2:
         parser.error("--num-games must be a positive even number")
-    for path in (args.output_json, args.output_pgn):
-        if path:
-            path.parent.mkdir(parents=True, exist_ok=True)
+    opening_plies = max(map(len, OPENING_BOOK))
+    if args.max_plies <= opening_plies:
+        parser.error(f"--max-plies must be greater than the {opening_plies}-ply openings")
+    if args.max_samples < 0:
+        parser.error("--max-samples must be >= 0")
+    if args.batch_size < 1:
+        parser.error("--batch-size must be >= 1")
 
-    report: dict[str, Any] = {"checkpoint": str(args.checkpoint)}
-    # The opponent is set up first, so a missing engine is reported before any long work.
+    # Everything is loaded before any long work, so bad inputs fail fast. The opponent comes
+    # last: it may start an engine process, which only the block below closes.
     try:
+        for path in (args.output_json, args.output_pgn):
+            if path:
+                path.parent.mkdir(parents=True, exist_ok=True)
+        model = CheckpointOpponent.from_checkpoint(
+            args.checkpoint, temperature=args.temperature, top_p=args.top_p
+        )
+        dataset = PackedChessDataset(args.dataset_dir, "test") if args.dataset_dir else None
+        if dataset is not None and len(dataset) == 0:
+            raise ValueError(f"The test split in {args.dataset_dir} has no positions")
         opponent = _build_opponent(args) if args.opponent else None
-    except EngineUnavailableError as exc:
+    except (EngineUnavailableError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    report: dict[str, Any] = {"checkpoint": str(args.checkpoint)}
     with closing(opponent) if opponent else nullcontext():
-        if args.dataset_dir:
+        if dataset is not None:
             device = str(select_device(args.device))
             report["dataset"] = evaluate_dataset(
                 TorchPolicyValuePredictor.from_checkpoint(args.checkpoint, device=device),
-                PackedChessDataset(args.dataset_dir, "test"),
+                dataset,
                 max_samples=args.max_samples,
                 batch_size=args.batch_size,
                 seed=args.seed,
                 show_progress=sys.stderr.isatty(),
             )
             print(_format_dataset(report["dataset"]))
+            _write_report(args, report)
         if opponent:
-            report["match"] = _run_match(args, opponent)
+            try:
+                _run_match(args, model, opponent, report)
+            except ArenaError as exc:
+                games = report["match"]["games"]
+                print(f"error: match stopped after {games} games: {exc}", file=sys.stderr)
+                return 1
             print(_format_match(report["match"]))
-
-    if args.output_json:
-        text = json.dumps(report, indent=2, allow_nan=False)
-        args.output_json.write_text(text + "\n", encoding="utf-8")
     return 0
 
 

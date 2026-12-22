@@ -18,7 +18,11 @@ from src.ai.eval_metrics import (
 )
 from src.ai.model import ChessSEResNet, ModelConfig, TorchPolicyValuePredictor
 from src.ai.move_codec import VOCAB_SIZE, build_legal_move_mask, encode_uci_move
-from src.ai.offline_chess import build_chess_legal_mask, encode_chess_board
+from src.ai.offline_chess import (
+    build_chess_legal_mask,
+    decode_chess_move_index,
+    encode_chess_board,
+)
 from src.game_engine import GameState
 
 OPENING = chess.STARTING_FEN
@@ -150,6 +154,27 @@ def test_equal_logits_rank_by_index_and_cost_log_of_move_count():
     )
     assert ranks.tolist() == list(range(20))
     assert nll == pytest.approx(np.full(20, np.log(20)))
+
+
+def test_top_k_counts_exactly_the_first_k_ranks(tmp_path):
+    board = chess.Board()
+    legal = np.flatnonzero(build_chess_legal_mask(board))[:6]
+    # One sample per rank 1 to 6, for a model that prefers the legal moves in this order.
+    samples = [(board, decode_chess_move_index(int(index), board), 1) for index in legal]
+    dataset = write_test_shard(tmp_path, samples)
+
+    class FixedRanking:
+        device = "cpu"
+
+        def model(self, boards):
+            policy = torch.full((len(boards), VOCAB_SIZE), -10.0)
+            policy[:, torch.from_numpy(legal)] = torch.arange(6.0, 0.0, -1.0)
+            return policy, torch.zeros(len(boards), 3)
+
+    overall = evaluate_dataset(FixedRanking(), dataset)["overall"]
+    assert overall["top1"] == pytest.approx(1 / 6)
+    assert overall["top3"] == pytest.approx(3 / 6)
+    assert overall["top5"] == pytest.approx(5 / 6)
 
 
 def test_unusable_policy_inputs_are_rejected():

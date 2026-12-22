@@ -65,7 +65,7 @@ _Z95 = 1.959964
 
 
 class ArenaError(RuntimeError):
-    """A match cannot continue: illegal move or disagreement between the two boards."""
+    """A match cannot continue: illegal move, engine failure, or disagreeing boards."""
 
 
 class EngineUnavailableError(RuntimeError):
@@ -187,7 +187,13 @@ class UCIEngineOpponent(ArenaOpponent):
         self._game = object()
 
     def choose_uci_move(self, gs: GameState, board: chess.Board, rng: random.Random) -> str:
-        move = self._engine.play(board, self._limit, game=self._game).move
+        try:
+            move = self._engine.play(board, self._limit, game=self._game).move
+        except (TimeoutError, chess.engine.EngineError) as exc:
+            moves = " ".join(played.uci() for played in board.move_stack)
+            raise ArenaError(
+                f"{self.name} failed: {exc!r}\n  FEN: {board.fen()}\n  moves: {moves}"
+            ) from exc
         if move is None:
             raise ArenaError(f"{self.name} returned no move in {board.fen()}")
         return move.uci()
@@ -384,9 +390,8 @@ def score_to_elo(score: float) -> float:
 def estimate_elo(wins: int, draws: int, losses: int) -> EloEstimate:
     """Elo difference and 95% interval from a win/draw/loss tally.
 
-    Uses the sample standard error. When that is undefined (one game) or zero (every game
-    had the same result) it says nothing about uncertainty, so the interval is Wilson's,
-    which assumes the largest variance the score allows.
+    The interval is Wilson's, which assumes the largest variance the score allows. A sample
+    standard error would be undefined for one game, zero for a sweep, and too small near one.
     """
     if min(wins, draws, losses) < 0:
         raise ValueError("wins, draws, and losses must be >= 0")
@@ -395,28 +400,16 @@ def estimate_elo(wins: int, draws: int, losses: int) -> EloEstimate:
         raise ValueError("Cannot estimate Elo from zero games")
 
     mean = (wins + 0.5 * draws) / n
-    if n in (wins, draws, losses):
-        z2 = _Z95**2
-        center = (mean + z2 / (2 * n)) / (1 + z2 / n)
-        margin = _Z95 * math.sqrt(mean * (1 - mean) / n + z2 / (4 * n * n)) / (1 + z2 / n)
-        # At a sweep one end equals the observed score of 0 or 1; the other is informative.
-        low = 0.0 if mean == 0.0 else center - margin
-        high = 1.0 if mean == 1.0 else center + margin
-        capped = (low == 0.0, high == 1.0)
-    else:
-        squares = (
-            wins * (1.0 - mean) ** 2 + draws * (0.5 - mean) ** 2 + losses * mean**2
-        )
-        margin = _Z95 * math.sqrt(squares / (n * (n - 1)))
-        low, high = mean - margin, mean + margin
-        capped = (low < 0.5 / (n + 1), high > (n + 0.5) / (n + 1))
-
+    z2 = _Z95**2
+    center = (mean + z2 / (2 * n)) / (1 + z2 / n)
+    margin = _Z95 * math.sqrt(mean * (1 - mean) / n + z2 / (4 * n * n)) / (1 + z2 / n)
     floor, ceiling = 0.5 / (n + 1), (n + 0.5) / (n + 1)
+    low, high = center - margin, center + margin
     return EloEstimate(
         diff=score_to_elo(min(max(mean, floor), ceiling)),
-        low=score_to_elo(floor if capped[0] else low),
-        high=score_to_elo(ceiling if capped[1] else high),
-        capped=capped,
+        low=score_to_elo(max(low, floor)),
+        high=score_to_elo(min(high, ceiling)),
+        capped=(low < floor, high > ceiling),
     )
 
 

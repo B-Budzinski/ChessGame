@@ -10,7 +10,6 @@ import sys
 import time
 
 import chess
-import chess.engine
 import chess.pgn
 import pytest
 import torch
@@ -231,6 +230,22 @@ def test_board_disagreement_stops_the_match(monkeypatch):
         play_game(RandomOpponent(), RandomOpponent(), model_is_white=True)
 
 
+def test_legal_move_disagreement_stops_the_match(monkeypatch):
+    all_moves = GameState.get_all_possible_moves
+    monkeypatch.setattr(GameState, "get_all_possible_moves", lambda self: all_moves(self)[1:])
+    with pytest.raises(ArenaError, match="disagree on legal moves"):
+        play_game(RandomOpponent(), RandomOpponent(), model_is_white=True)
+
+
+def test_termination_disagreement_stops_the_match(monkeypatch):
+    monkeypatch.setattr(GameState, "drawReason", property(lambda self: None, lambda *_: None),
+                        raising=False)  # fmt: skip
+    white = Scripted("g1f3", "f3g1", "g1f3", "f3g1")
+    black = Scripted("g8f6", "f6g8", "g8f6", "f6g8")
+    with pytest.raises(ArenaError, match="termination: None != threefold-repetition"):
+        play_game(white, black, model_is_white=True)
+
+
 @pytest.mark.parametrize("num_games", [0, 1, 3, -2])
 def test_unpaired_matches_are_rejected(num_games):
     with pytest.raises(ValueError, match="even"):
@@ -286,7 +301,7 @@ def test_unsupported_elo_is_reported_and_closes_the_engine(fake_engine, mode, el
 def test_engine_failure_mid_match_propagates_and_can_be_closed(fake_engine, mode):
     binary, log = fake_engine(mode)
     engine = UCIEngineOpponent(binary)
-    with pytest.raises(chess.engine.EngineError):
+    with pytest.raises(ArenaError, match="FakeFish failed.*\n  FEN: .*\n  moves: "):
         play_match(RandomOpponent(), engine, 2, max_plies=60)
     engine.close()
     assert_engine_exited(log)
@@ -296,14 +311,22 @@ def test_engine_failure_mid_match_propagates_and_can_be_closed(fake_engine, mode
 
 
 def test_mixed_tally_matches_hand_calculation():
-    elo = estimate_elo(wins=6, draws=2, losses=2)
-    # Mean 0.7, squared deviations 6*0.09 + 2*0.04 + 2*0.49 = 1.6, SE = sqrt(1.6 / 90).
-    margin = 1.959964 * math.sqrt(1.6 / 90)
+    elo = estimate_elo(wins=60, draws=20, losses=20)
     assert elo.diff == pytest.approx(147.19, abs=0.01)
-    assert elo.low == pytest.approx(-400 * math.log10(1 / (0.7 - margin) - 1))
-    # The upper end, 0.961, is past the 10.5 / 11 = 0.955 that ten games can resolve.
-    assert elo.high == pytest.approx(400 * math.log10(21))
-    assert elo.capped == (False, True)
+    # Published Wilson 95% interval for 70 out of 100: 0.6042 to 0.7811.
+    assert elo.low == pytest.approx(400 * math.log10(0.6042 / 0.3958), abs=0.2)
+    assert elo.high == pytest.approx(400 * math.log10(0.7811 / 0.2189), abs=0.2)
+    assert elo.capped == (False, False)
+
+
+@pytest.mark.parametrize("n", [1, 2, 10, 50, 100])
+def test_a_better_result_never_lowers_the_estimate(n):
+    tallies = [(w, n - w - l, l) for w in range(n + 1) for l in range(n + 1 - w)]
+    tallies.sort(key=lambda t: t[0] - t[2])
+    estimates = [estimate_elo(*tally) for tally in tallies]
+    for worse, better in zip(estimates, estimates[1:]):
+        for field in ("low", "diff", "high"):
+            assert getattr(better, field) >= getattr(worse, field) - 1e-9
 
 
 @pytest.mark.parametrize("n", [1, 2, 10, 100])
@@ -311,9 +334,9 @@ def test_sweeps_are_finite_and_never_zero_width(n):
     win, loss = estimate_elo(n, 0, 0), estimate_elo(0, 0, n)
     assert win.diff == win.high == pytest.approx(400 * math.log10(2 * n + 1))
     assert win.low < win.diff - 100
-    assert win.capped == (False, True)
+    assert win.capped == (n == 1, True)
     assert (loss.diff, loss.low, loss.high) == pytest.approx((-win.diff, -win.high, -win.low))
-    assert loss.capped == (True, False)
+    assert loss.capped == (True, n == 1)
 
 
 def test_sweep_interval_tightens_with_more_games():
@@ -367,6 +390,7 @@ def test_cli_reports_dataset_and_match(checkpoint, tmp_path):
     assert report["dataset"]["overall"]["positions"] == 18
     match = report["match"]
     assert match["wins"] + match["draws"] + match["losses"] == match["games"] == 4
+    assert match["complete"]
     assert 0 <= match["score_pct"] <= 100
     assert match["elo_ci_95"][0] <= match["elo_diff"] <= match["elo_ci_95"][1]
     assert match["model_elo"] == pytest.approx(600 + match["elo_diff"])
@@ -400,11 +424,66 @@ def test_cli_plays_checkpoint_and_uci_opponents(checkpoint, fake_engine, tmp_pat
     assert_engine_exited(log)
 
 
+def test_cli_node_limit_drops_the_elo_anchor(checkpoint, fake_engine, tmp_path):
+    binary, _ = fake_engine()
+    common = ["--checkpoint", checkpoint, "--num-games", 2, "--max-plies", 10]
+    common += ["--opponent", "uci", "--uci-engine", binary, "--uci-elo", 1400]
+
+    def anchor(name, *args):
+        result = run_cli(*common, "--output-json", tmp_path / name, *args)
+        assert result.returncode == 0, result.stderr
+        return json.loads((tmp_path / name).read_text())["match"]["opponent_elo"]
+
+    assert anchor("time.json") == 1400
+    assert anchor("nodes.json", "--uci-nodes", 5) is None
+    assert anchor("explicit.json", "--uci-nodes", 5, "--opponent-elo", 900) == 900
+
+
+def test_cli_keeps_finished_work_when_the_engine_fails(checkpoint, fake_engine, tmp_path):
+    write_test_shard(tmp_path, mixed_samples())
+    binary, log = fake_engine("crash-in-game-2")
+    report_path, pgn_path = tmp_path / "report.json", tmp_path / "games.pgn"
+    result = run_cli(
+        "--checkpoint", checkpoint, "--dataset-dir", tmp_path, "--device", "cpu",
+        "--opponent", "uci", "--uci-engine", binary, "--num-games", 4, "--max-plies", 20,
+        "--output-json", report_path, "--output-pgn", pgn_path,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "match stopped after 1 games: FakeFish failed" in result.stderr
+    assert "Traceback" not in result.stderr
+    report = json.loads(report_path.read_text())
+    assert report["dataset"]["overall"]["positions"] == 18
+    assert (report["match"]["games"], report["match"]["complete"]) == (1, False)
+    assert pgn_path.read_text().count("[Event ") == 1
+    assert_engine_exited(log)
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--dataset-dir", "missing"], "manifest not found"),
+        (["--opponent", "random", "--temperature", "-1"], "temperature must be"),
+        (["--opponent", "uci", "--uci-nodes", "0"], "nodes must be >= 1"),
+        (["--opponent", "checkpoint", "--opponent-checkpoint", "missing.pt"], "missing.pt"),
+    ],
+)
+def test_cli_reports_bad_inputs_briefly(checkpoint, args, message, capsys):
+    from scripts.evaluate_model import main
+
+    assert main(["--checkpoint", str(checkpoint), *args]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("error: ") and message in captured.err
+    assert captured.out == ""
+
+
 @pytest.mark.parametrize(
     "args, message",
     [
         ([], "nothing to do"),
         (["--opponent", "random", "--num-games", "3"], "even number"),
+        (["--opponent", "random", "--max-plies", "4"], "greater than the 4-ply openings"),
+        (["--dataset-dir", "x", "--max-samples", "-1"], "--max-samples"),
+        (["--dataset-dir", "x", "--batch-size", "0"], "--batch-size"),
         (["--opponent", "checkpoint"], "requires --opponent-checkpoint"),
         (["--dataset-dir", "x", "--output-pgn", "x.pgn"], "requires --opponent"),
     ],
