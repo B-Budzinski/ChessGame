@@ -280,7 +280,7 @@ app.controller.shutdown()
     assert result.returncode == 0, result.stderr
 
 
-# --- Black perspective input --------------------------------------------------------------
+# --- Board orientation --------------------------------------------------------------------
 
 
 def test_bottom_right_click_as_black_selects_a8(make_app, tmp_path):
@@ -296,6 +296,43 @@ def test_bottom_right_click_as_black_selects_a8(make_app, tmp_path):
     app.handle_event(board_click("e7", flip_board=True))
     app.handle_event(board_click("e5", flip_board=True))
     assert app.gs.moveLog[-1].getChessNotation() == "e7e5"
+
+
+def test_two_player_board_faces_the_player_to_move(make_app, tmp_path, monkeypatch):
+    app = make_app(make_controller(tmp_path))
+    app.menu.mode = GameMode.HUMAN_VS_HUMAN
+    app.start_game()
+    drawn = []
+    draw = app.ui_renderer.draw_game_state
+
+    def spy(*args, flip_board, **kwargs):
+        drawn.append(flip_board)
+        draw(*args, flip_board=flip_board, **kwargs)
+
+    monkeypatch.setattr(app.ui_renderer, "draw_game_state", spy)
+
+    tick(app, board_click("e2"))
+    assert drawn[-1] is False  # Selecting a piece doesn't turn the board.
+    tick(app, board_click("e4"))
+    assert drawn[-1] is True
+    tick(app, board_click("e7", flip_board=True))
+    tick(app, board_click("e5", flip_board=True))
+    assert drawn[-1] is False
+    assert [m.getChessNotation() for m in app.gs.moveLog] == ["e2e4", "e7e5"]
+
+    tick(app, key(p.K_z))
+    assert drawn[-1] is True
+
+
+@pytest.mark.parametrize("side", [SideChoice.WHITE, SideChoice.BLACK])
+def test_board_does_not_turn_against_the_ai(make_app, tmp_path, side):
+    app = make_app(make_controller(tmp_path))
+    app.menu.side_choice = side
+    app.start_game()
+    for uci in ("e2e4", "e7e5"):
+        assert app.flip_board is (side == SideChoice.BLACK)
+        app.gs.makeMove(Move(square(uci[:2]), square(uci[2:]), app.gs))
+    assert app.flip_board is (side == SideChoice.BLACK)
 
 
 # --- CLI ----------------------------------------------------------------------------------

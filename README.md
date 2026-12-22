@@ -53,7 +53,7 @@ uv run python main.py
 
 ## Playing Against the AI
 
-The game opens on a start menu where you choose `Human vs AI` or `Human vs Human` and, against the AI, your color. When you play Black, the board is shown from Black's side.
+The game opens on a start menu where you choose `Human vs AI` or `Human vs Human` and, against the AI, your color. Against the AI, the board always faces you. In `Human vs Human` it turns after every move to face the player to move.
 
 Playing against the AI needs a trained checkpoint; `Human vs Human` does not. The game looks for the one written by the training commands below; use `--checkpoint` to play against another.
 
