@@ -127,7 +127,11 @@ class ChessApp:
 
     @property
     def flip_board(self):
-        return self.controller.human_color == Player.BLACK
+        """Face the human against the AI, and whoever is to move in a two-player game."""
+        human_color = self.controller.human_color
+        if human_color is None:
+            return not self.gs.whiteToMove
+        return human_color == Player.BLACK
 
     def start_game(self):
         """Start the game configured in the menu, or stay there if the AI is unavailable."""

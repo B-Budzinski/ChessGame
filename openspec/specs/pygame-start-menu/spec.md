@@ -31,8 +31,15 @@ During an active or completed game, pressing the `Escape` key SHALL cancel any p
 - **THEN** the UI transitions back to the start menu and starting a subsequent game begins from a clean initial board state
 
 ### Requirement: Human-perspective board orientation
-When the human player is assigned Black in `Human vs AI` mode, the UI SHALL render rank `1` at the top and rank `8` (file `h` on the left, file `a` on the right—180-degree visual board flip) so Black's home pieces appear at the bottom, and SHALL map mouse clicks and square highlights consistently through the same orientation transform.
+When the human player is assigned Black in `Human vs AI` mode, the UI SHALL render rank `1` at the top and rank `8` (file `h` on the left, file `a` on the right—180-degree visual board flip) so Black's home pieces appear at the bottom, and SHALL map mouse clicks and square highlights consistently through the same orientation transform. The orientation SHALL NOT change during a `Human vs AI` game.
 
 #### Scenario: Clicking bottom-right square as Black selects a8 rook
 - **WHEN** the human is playing Black in `Human vs AI` mode and clicks the bottom-right board square `(screen row 7, screen col 7)` in the initial position
 - **THEN** the UI maps the click to logical board coordinates `(row 0, col 0)` (`a8`, Black's queenside rook)
+
+### Requirement: Two-player board orientation
+In `Human vs Human` mode, the UI SHALL draw the board from the side of the player to move, turning it after every move and undo but not when a piece is selected, and SHALL map mouse clicks and square highlights through that same orientation.
+
+#### Scenario: Two-player board turns to face the player to move
+- **WHEN** White completes a move in `Human vs Human` mode
+- **THEN** the board is drawn from Black's side and clicks map through that orientation, until Black moves or the move is undone
