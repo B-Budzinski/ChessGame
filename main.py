@@ -229,8 +229,8 @@ def parse_args(argv=None):
                              "(default: the level's own)")
     parser.add_argument("--simulations", type=_simulations,
                         help="positions the AI looks ahead per move, for every level; more is "
-                             "stronger but slower, 0 plays on intuition alone (default: the "
-                             "level's own)")
+                             "stronger but slower, 0 plays on intuition and only looks for a "
+                             "checkmate in one move (default: the level's own)")
     return parser.parse_args(argv)
 
 

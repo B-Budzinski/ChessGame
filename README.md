@@ -57,7 +57,7 @@ The game opens on a start menu where you choose `Human vs AI` or `Human vs Human
 
 | Level | How it plays |
 | --- | --- |
-| `Casual` (default) | On intuition alone, without looking ahead |
+| `Casual` (default) | On intuition, without looking ahead, but never misses a checkmate in one move |
 | `Club` | Looks ahead 50 positions before each move |
 | `Expert` | Looks ahead 200 positions before each move |
 
@@ -69,7 +69,7 @@ Playing against the AI needs a trained checkpoint; `Human vs Human` does not. Al
 | --- | --- | --- |
 | `--checkpoint` | The level's own | Model to play against |
 | `--temperature` | The level's own (0.5) | Move variety: 0 always plays the model's top move, higher values are less predictable |
-| `--simulations` | The level's own | Positions the AI looks ahead before each move: 0 plays on intuition alone, higher values are stronger but slower |
+| `--simulations` | The level's own | Positions the AI looks ahead before each move: 0 plays on intuition and only looks for a checkmate in one move, higher values are stronger but slower |
 
 | Control | In the menu | In a game |
 | --- | --- | --- |

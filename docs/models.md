@@ -1,6 +1,6 @@
 # AI Levels
 
-The start menu's levels are defined in [`src/ai/levels.py`](../src/ai/levels.py). All of them use the same model, trained on games between 1000-1500 rated Lichess players, and differ in how many positions they look ahead.
+The start menu's levels are defined in [`src/ai/levels.py`](../src/ai/levels.py). All of them use the same model, trained on games between 1000-1500 rated Lichess players, and differ in how many positions they look ahead. Every level, including Casual, plays a checkmate in one move whenever there is one.
 
 | Level | Checkpoint | Simulations | Temperature |
 | --- | --- | --- | --- |

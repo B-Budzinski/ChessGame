@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from src.ai.adapter import ChessAIAdapter
+from src.ai.board_encoder import encode_game_state
 from src.ai.move_codec import VOCAB_SIZE, encode_uci_move
 from src.ai.search import SearchCancelled
 from src.game_engine import GameState
@@ -155,6 +156,22 @@ def test_a_favourite_that_allows_mate_is_never_chosen(fen, blunder):
             assert adapter.select_move(gs, temperature, 1.0, rng).uci != blunder
 
 
+@pytest.mark.parametrize(
+    "fen, blunder, mate",
+    [(*BACK_RANK, "a1a8"), flipped(*BACK_RANK, "a1a8")],
+    ids=["black", "white"],
+)
+def test_a_move_found_to_allow_mate_is_not_explored_again(fen, blunder, mate):
+    """The policy insists on the blunder, so only the mate rule can turn the search away."""
+    gs = GameState.from_fen(fen)
+    predictor = StubPredictor({blunder: 60.0}, white=gs.whiteToMove, replies={mate: 60.0})
+    # The first visit evaluates the blunder and the second finds the mate.
+    for simulations in (2, 100):
+        counts, _ = visits(ChessAIAdapter(predictor, simulations=simulations), gs)
+        assert counts[blunder] == 2
+        assert sum(counts.values()) == simulations
+
+
 @pytest.mark.parametrize("temperature", [0.0, 0.5])
 def test_an_unvisited_move_is_played_when_every_visited_one_allows_mate(temperature):
     fen, blunder = BACK_RANK
@@ -252,6 +269,16 @@ def test_zero_simulations_play_as_before_search_existed():
         "f2f3 b8c6 g2g3 c6e5 b2b4 d7d6 a2a4 e5d7 b1c3 b7b6 c3e4 a7a5 "
         "f3f4 g7g5 f1h3 a8a6 e4c3 g8f6 d2d4 d7c5 h3e6 c8d7 e1d2 d8a8"
     ).split()
+
+
+def test_reported_outcome_is_the_average_of_the_search():
+    predictor = NoisyPredictor()
+    adapter = ChessAIAdapter(predictor, simulations=60)
+    gs = GameState.from_fen(MIDDLEGAME)
+    _, average = visits(adapter, gs)
+    _, network = predictor.predict(encode_game_state(gs))
+    assert np.abs(average - network).max() > 0.1  # Otherwise this could not tell them apart.
+    assert adapter.select_move(gs).wdl_probs == pytest.approx(average)
 
 
 def test_temperature_controls_variety():
