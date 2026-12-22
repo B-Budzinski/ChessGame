@@ -3,6 +3,7 @@ Classes representing chess moves and their properties.
 This module provides classes for representing and handling chess moves,
 including special moves like castling, en passant, and pawn promotion.
 """
+from typing import Optional
 from src.constants import BoardPositions, Square
 
 class RookMove:
@@ -73,7 +74,13 @@ class Move:
     }
     colsToFiles = {v: k for k, v in filesToCols.items()}
     
-    def __init__(self, startSq: tuple[int, int], endSq: tuple[int, int], gameState):
+    def __init__(
+        self,
+        startSq: tuple[int, int],
+        endSq: tuple[int, int],
+        gameState,
+        promotedPiece: Optional[Square] = None,
+    ):
         """
         Initialize a new move.
         
@@ -81,6 +88,7 @@ class Move:
             startSq: Tuple of (row, col) for the starting square
             endSq: Tuple of (row, col) for the ending square
             gameState: Current game state containing board and move information
+            promotedPiece: Optional promoted piece Square for pawn promotions
         """
         self.startRow = startSq[0]
         self.startCol = startSq[1]
@@ -95,17 +103,21 @@ class Move:
         # Special move flags
         self.isCastling = False
         self.isEnPassant = False
-        self.isPawnPromotion = False
+        self.isPawnPromotion = (
+            (self.pieceMoved == Square.wp and self.endRow == BoardPositions.EIGHTH_RANK)
+            or (self.pieceMoved == Square.bp and self.endRow == BoardPositions.FIRST_RANK)
+            or (promotedPiece is not None)
+        )
         
         # For castling - store rook move
         self.rookMove = RookMove()
         
         # For en passant - store captured pawn position
-        self.enPassantCaptureRow: int = None
-        self.enPassantCaptureCol: int = None
+        self.enPassantCaptureRow: Optional[int] = None
+        self.enPassantCaptureCol: Optional[int] = None
         
         # For pawn promotion - store promoted piece
-        self.promotedPiece: Square = None
+        self.promotedPiece: Optional[Square] = promotedPiece
 
     def getRankFile(self, r: int, c: int) -> str:
         """
@@ -122,11 +134,19 @@ class Move:
     
     def getChessNotation(self) -> str:
         """
-        Get the complete move in chess notation.
+        Get the complete move in UCI chess notation.
         
         Returns:
-            str: Move in chess notation (e.g., 'e2e4')
+            str: 4-char UCI move (e.g., 'e2e4') or 5-char promotion UCI move (e.g., 'e7e8q')
         """
-        return self.getRankFile(self.startRow, self.startCol) + self.getRankFile(
+        base = self.getRankFile(self.startRow, self.startCol) + self.getRankFile(
             self.endRow, self.endCol
         )
+        if self.isPawnPromotion:
+            promo_char = (
+                Square(self.promotedPiece).name[1].lower()
+                if self.promotedPiece is not None
+                else "q"
+            )
+            return base + promo_char
+        return base

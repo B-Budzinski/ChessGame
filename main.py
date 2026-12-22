@@ -26,6 +26,62 @@ log.basicConfig(
     ]
 )
 
+def handle_event(e, gs, ui_renderer, sqSelected, playerClicks):
+    """Process a single Pygame event and return (running, sqSelected, playerClicks)."""
+    running = True
+    if e.type == p.QUIT:
+        log.info("Game terminated by user")
+        running = False
+
+    # Mouse input handling
+    elif e.type == p.MOUSEBUTTONDOWN:
+        if gs.checkmate or gs.stalemate or gs.draw:
+            log.debug("Ignoring mouse click in terminal game state")
+            return running, (), []
+
+        location = getattr(e, "pos", None) or p.mouse.get_pos()  # (x,y) location of mouse
+        col = location[0] // int(GameConstants.SQ_SIZE)
+        row = location[1] // int(GameConstants.SQ_SIZE)
+
+        if sqSelected == (row, col):  # user clicked same square twice
+            log.debug(f"Square deselected at position: ({row}, {col})")
+            sqSelected = ()  # deselect
+            playerClicks = []  # clear player clicks
+        else:
+            sqSelected = (row, col)
+            playerClicks.append(sqSelected)
+            log.debug(f"Square selected at position: ({row}, {col})")
+
+        # Process move after second click
+        if len(playerClicks) == 2:
+            move = game_engine.Move(playerClicks[0], playerClicks[1], gs)
+            log.debug(f"Attempting move from {playerClicks[0]} to {playerClicks[1]}")
+
+            gs.checkMoveValidity(move)
+            if move.valid:
+                if move.isPawnPromotion:
+                    promoted_piece = ui_renderer.show_promotion_dialog(gs.whiteToMove)
+                    move.promotedPiece = getattr(Square, promoted_piece)
+                gs.makeMove(move)
+                sqSelected = ()  # reset user clicks
+                playerClicks = []
+            else:
+                log.warning(f"Invalid move attempted from {playerClicks[0]} to {playerClicks[1]}")
+                sqSelected = ()  # reset user clicks
+                playerClicks = []
+                move.valid = True  # reset validity flag
+
+    # Keyboard input handling
+    elif e.type == p.KEYDOWN:
+        if e.key == p.K_z:  # undo move on 'z' key press
+            log.debug("Undo move requested")
+            gs.undoMove()
+            sqSelected = ()
+            playerClicks = []
+
+    return running, sqSelected, playerClicks
+
+
 def main():
     """
     Main game loop and initialization.
@@ -58,49 +114,9 @@ def main():
     
     while running:
         for e in p.event.get():
-            if e.type == p.QUIT:
-                log.info("Game terminated by user")
-                running = False
-                
-            # Mouse input handling
-            elif e.type == p.MOUSEBUTTONDOWN:
-                location = p.mouse.get_pos()  # (x,y) location of mouse
-                col = location[0] // int(GameConstants.SQ_SIZE)
-                row = location[1] // int(GameConstants.SQ_SIZE)
-                
-                if sqSelected == (row, col):  # user clicked same square twice
-                    log.debug(f"Square deselected at position: ({row}, {col})")
-                    sqSelected = ()  # deselect
-                    playerClicks = []  # clear player clicks
-                else:
-                    sqSelected = (row, col)
-                    playerClicks.append(sqSelected)
-                    log.debug(f"Square selected at position: ({row}, {col})")
-                
-                # Process move after second click
-                if len(playerClicks) == 2:
-                    move = game_engine.Move(playerClicks[0], playerClicks[1], gs)
-                    log.debug(f"Attempting move from {playerClicks[0]} to {playerClicks[1]}")
-                    
-                    gs.checkMoveValidity(move)
-                    if move.valid:
-                        if move.isPawnPromotion:
-                            promoted_piece = ui_renderer.show_promotion_dialog(gs.whiteToMove)
-                            move.promotedPiece = getattr(Square, promoted_piece)
-                        gs.makeMove(move)
-                        sqSelected = ()  # reset user clicks
-                        playerClicks = []
-                    else:
-                        log.warning(f"Invalid move attempted from {playerClicks[0]} to {playerClicks[1]}")
-                        sqSelected = ()  # reset user clicks
-                        playerClicks = []
-                        move.valid = True  # reset validity flag
-            
-            # Keyboard input handling
-            elif e.type == p.KEYDOWN:
-                if e.key == p.K_z:  # undo move on 'z' key press
-                    log.debug("Undo move requested")
-                    gs.undoMove()
+            running, sqSelected, playerClicks = handle_event(
+                e, gs, ui_renderer, sqSelected, playerClicks
+            )
         
         # Update display
         ui_renderer.draw_game_state(gs, sqSelected)
