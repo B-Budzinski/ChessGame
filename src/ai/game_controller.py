@@ -7,23 +7,20 @@ the UCI moves played since, and returns a UCI string. Importing this module does
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging as log
 from pathlib import Path
 import threading
 import time
 
 from src.ai.adapter import ChessAIAdapter, PolicyValuePredictor
+from src.ai.levels import LEVELS, Level, LevelSettings
 from src.ai.model import TorchPolicyValuePredictor
 from src.constants import Player
 from src.game_engine import GameState
 from src.moves import Move
-
-DEFAULT_CHECKPOINT = Path("checkpoints/lichess-1000-1500/best.pt")
-DEFAULT_TEMPERATURE = 0.5
-DEFAULT_SIMULATIONS = 0
 
 
 class CheckpointError(Exception):
@@ -62,78 +59,97 @@ def _compute_uci(
 
 
 class AIGameController:
-    """Runs AI turns on one worker thread and applies their results on the main thread."""
+    """Runs AI turns on one worker thread and applies their results on the main thread.
+
+    ``checkpoint_path``, ``temperature`` and ``simulations`` each replace that one setting in
+    every level when given.
+    """
 
     def __init__(
         self,
-        checkpoint_path: str | Path = DEFAULT_CHECKPOINT,
-        temperature: float = DEFAULT_TEMPERATURE,
+        checkpoint_path: str | Path | None = None,
+        temperature: float | None = None,
         min_move_delay_sec: float = 0.3,
         load_predictor: Callable[
             [Path], PolicyValuePredictor
         ] = TorchPolicyValuePredictor.from_checkpoint,
         clock: Callable[[], float] = time.monotonic,
-        simulations: int = DEFAULT_SIMULATIONS,
+        simulations: int | None = None,
+        levels: Mapping[Level, LevelSettings] = LEVELS,
     ) -> None:
-        self.checkpoint_path = Path(checkpoint_path)
-        self.temperature = temperature
-        self.simulations = simulations
+        overrides = {
+            "checkpoint": None if checkpoint_path is None else Path(checkpoint_path),
+            "temperature": temperature,
+            "simulations": simulations,
+        }
+        overrides = {name: value for name, value in overrides.items() if value is not None}
+        self.levels = {
+            level: replace(settings, **overrides) for level, settings in levels.items()
+        }
         self.min_move_delay_sec = min_move_delay_sec
         self.human_color: Player | None = None
         self.generation = 0
         self.error: str | None = None
         self._load_predictor = load_predictor
         self._clock = clock
+        self._predictors: dict[Path, PolicyValuePredictor] = {}
         self._adapter: ChessAIAdapter | None = None
         self._job: _Job | None = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chess-ai")
-
-    @property
-    def is_loaded(self) -> bool:
-        return self._adapter is not None
 
     @property
     def thinking(self) -> bool:
         """Whether a move for the current position is being computed or paced."""
         return self._job is not None and self._job.generation == self.generation
 
-    def load(self) -> None:
-        """Load the checkpoint once and reuse it for later games.
+    def is_loaded(self, level: Level) -> bool:
+        return self.levels[level].checkpoint in self._predictors
+
+    def load(self, level: Level) -> None:
+        """Load the level's checkpoint once and reuse it for every level that shares it.
 
         Raises :class:`CheckpointError` if it is missing or unusable. Failures are not
         cached, so the player can put the file in place and try again.
         """
-        if self._adapter is not None:
+        if self.is_loaded(level):
             return
+        path = self.levels[level].checkpoint
         try:
-            found = self.checkpoint_path.is_file()
+            found = path.is_file()
         except OSError as exc:  # E.g. no access to the directory, or an overlong path.
-            log.exception("Cannot access AI checkpoint %s", self.checkpoint_path)
+            log.exception("Cannot access AI checkpoint %s", path)
             raise CheckpointError(
-                f"AI checkpoint cannot be accessed ({exc.strerror}): {self.checkpoint_path}. "
+                f"AI checkpoint cannot be accessed ({exc.strerror}): {path}. "
                 "Start the game with --checkpoint <path> to use another one."
             ) from exc
         if not found:
             raise CheckpointError(
-                f"AI checkpoint not found: {self.checkpoint_path}. Train a model or start "
+                f"AI checkpoint not found: {path}. Train a model or start "
                 "the game with --checkpoint <path>."
             )
         try:
-            predictor = self._load_predictor(self.checkpoint_path)
+            self._predictors[path] = self._load_predictor(path)
         except Exception as exc:  # Corrupt files fail in many ways inside torch/pickle.
-            log.exception("Failed to load AI checkpoint %s", self.checkpoint_path)
+            log.exception("Failed to load AI checkpoint %s", path)
             raise CheckpointError(
-                f"AI checkpoint is corrupt or incompatible: {self.checkpoint_path}. Start the "
+                f"AI checkpoint is corrupt or incompatible: {path}. Start the "
                 "game with --checkpoint <path> to use another one (details in app.log)."
             ) from exc
-        self._adapter = ChessAIAdapter(
-            predictor, temperature=self.temperature, simulations=self.simulations
-        )
 
-    def start_game(self, human_color: Player | None) -> None:
-        """Begin a session; ``None`` means both sides are human. Call :meth:`load` first for AI."""
-        if human_color is not None and self._adapter is None:
-            raise RuntimeError("load() must succeed before starting a game against the AI")
+    def start_game(self, human_color: Player | None, level: Level = Level.CASUAL) -> None:
+        """Begin a session; ``None`` means both sides are human.
+
+        Against the AI, call :meth:`load` for the same ``level`` first.
+        """
+        if human_color is not None:
+            if not self.is_loaded(level):
+                raise RuntimeError("load() must succeed before starting a game against the AI")
+            settings = self.levels[level]
+            self._adapter = ChessAIAdapter(
+                self._predictors[settings.checkpoint],
+                temperature=settings.temperature,
+                simulations=settings.simulations,
+            )
         self.cancel()
         self.human_color = human_color
 

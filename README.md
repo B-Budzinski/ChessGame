@@ -53,15 +53,23 @@ uv run python main.py
 
 ## Playing Against the AI
 
-The game opens on a start menu where you choose `Human vs AI` or `Human vs Human` and, against the AI, your color. Against the AI, the board always faces you. In `Human vs Human` it turns after every move to face the player to move.
+The game opens on a start menu where you choose `Human vs AI` or `Human vs Human` and, against the AI, your color and the AI's level. Against the AI, the board always faces you. In `Human vs Human` it turns after every move to face the player to move.
 
-Playing against the AI needs a trained checkpoint; `Human vs Human` does not. The game looks for the one written by the training commands below; use `--checkpoint` to play against another.
+| Level | How it plays |
+| --- | --- |
+| `Casual` (default) | On intuition alone, without looking ahead |
+| `Club` | Looks ahead 50 positions before each move |
+| `Expert` | Looks ahead 200 positions before each move |
+
+[docs/models.md](docs/models.md) lists each level's settings, measured strength and time per move.
+
+Playing against the AI needs a trained checkpoint; `Human vs Human` does not. All levels use the one written by the training commands below. These options replace one setting in every level, for experiments:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--checkpoint` | `checkpoints/lichess-1000-1500/best.pt` | Model to play against |
-| `--temperature` | 0.5 | Move variety: 0 always plays the model's top move, higher values are less predictable |
-| `--simulations` | 0 | Positions the AI looks ahead before each move: 0 plays on intuition alone, higher values are stronger but slower |
+| `--checkpoint` | The level's own | Model to play against |
+| `--temperature` | The level's own (0.5) | Move variety: 0 always plays the model's top move, higher values are less predictable |
+| `--simulations` | The level's own | Positions the AI looks ahead before each move: 0 plays on intuition alone, higher values are stronger but slower |
 
 | Control | In the menu | In a game |
 | --- | --- | --- |
@@ -71,7 +79,7 @@ Playing against the AI needs a trained checkpoint; `Human vs Human` does not. Th
 | `z` | | Take back your last move and the AI's reply |
 | Escape | | Abandon the game and return to the menu |
 
-If the checkpoint is missing or unusable, the menu says so and you can still start a `Human vs Human` game. If the AI fails to move during a game, press `z` to take back your move and try again.
+If the chosen level's checkpoint is missing or unusable, the menu names the file and you can still choose another level or start a `Human vs Human` game. If the AI fails to move during a game, press `z` to take back your move and try again.
 
 ## Training the AI Model
 
@@ -166,6 +174,7 @@ SDL_VIDEODRIVER=dummy uv run --group train pytest
 
 ```
 ChessGame/
+├── docs/            # AI levels and their measured strength
 ├── images/          # Chess piece images
 ├── scripts/         # Offline dataset and training CLIs
 ├── src/             # Source code

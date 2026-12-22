@@ -14,6 +14,7 @@ import torch
 import main as chess_main
 from src.ai.board_encoder import ENCODING_VERSION
 from src.ai.game_controller import AIGameController
+from src.ai.levels import Level, LevelSettings
 from src.ai.model import CHECKPOINT_SCHEMA_VERSION
 from src.constants import GameConstants, Player
 from src.game_engine import GameState, Move
@@ -123,6 +124,30 @@ def test_mouse_selection():
     assert menu.handle_event(menu_click(menu, "Start Game")) is True
 
 
+def test_level_selection_with_mouse():
+    menu = MenuState()
+    assert menu.level == Level.CASUAL
+    for label in ("Club", "Expert", "Casual", "Expert"):
+        assert menu.handle_event(menu_click(menu, label)) is False
+        assert menu.level == Level(label) and menu.focus == MenuRow.LEVEL
+        assert [b.label for b in menu.buttons() if menu.is_selected(b)] == [
+            "Human vs AI", "White", label,
+        ]
+    level_event = menu_click(menu, "Club")
+    menu.handle_event(menu_click(menu, "Human vs Human"))
+    assert MenuRow.LEVEL not in {button.row for button in menu.buttons()}
+    menu.handle_event(level_event)  # Nothing is there any more.
+    assert menu.level == Level.EXPERT
+
+
+def test_level_stays_selected_after_escape(make_app, tmp_path):
+    app = make_app(make_controller(tmp_path))
+    tick(app, menu_click(app.menu, "Expert"), key(p.K_RETURN))
+    assert app.screen == AppScreen.PLAYING
+    tick(app, key(p.K_ESCAPE))
+    assert app.screen == AppScreen.MENU and app.menu.level == Level.EXPERT
+
+
 def test_only_left_button_activates():
     menu = MenuState()
     event = menu_click(menu, "Start Game")
@@ -139,11 +164,19 @@ def test_keyboard_selection():
     menu.handle_event(key(p.K_LEFT))
     menu.handle_event(key(p.K_LEFT))
     assert menu.side_choice == SideChoice.RANDOM
+    menu.handle_event(key(p.K_DOWN))
+    assert menu.focus == MenuRow.LEVEL
+    menu.handle_event(key(p.K_RIGHT))
+    assert menu.level == Level.CLUB
+    menu.handle_event(key(p.K_LEFT))
+    menu.handle_event(key(p.K_LEFT))
+    assert menu.level == Level.EXPERT and menu.side_choice == SideChoice.RANDOM
+    menu.handle_event(key(p.K_UP))
     menu.handle_event(key(p.K_UP))
     menu.handle_event(key(p.K_RIGHT))
     assert menu.mode == GameMode.HUMAN_VS_HUMAN
     menu.handle_event(key(p.K_DOWN))
-    assert menu.focus == MenuRow.START  # The side row is skipped.
+    assert menu.focus == MenuRow.START  # The side and level rows are skipped.
     menu.handle_event(key(p.K_RIGHT))
     assert menu.mode == GameMode.HUMAN_VS_HUMAN
     assert menu.handle_event(key(p.K_RETURN)) is True
@@ -243,6 +276,27 @@ def test_unusable_checkpoint_keeps_menu_usable(make_app, tmp_path, locked_dir, k
     assert app.flip_board is False
 
 
+def test_only_one_level_is_unavailable(make_app, tmp_path):
+    (tmp_path / "casual.pt").touch()
+    levels = {level: LevelSettings(tmp_path / f"{level.lower()}.pt", 0) for level in Level}
+    app = make_app(AIGameController(levels=levels, load_predictor=lambda _: None))
+    tick(app, menu_click(app.menu, "Club"), menu_click(app.menu, "Start Game"))
+    assert app.screen == AppScreen.MENU
+    assert str(tmp_path / "club.pt") in app.menu.error_message
+    tick(app, menu_click(app.menu, "Club"))
+    assert app.menu.error_message  # Still the same level, so still true.
+
+    tick(app, menu_click(app.menu, "Expert"))
+    assert app.menu.error_message is None
+    tick(app, key(p.K_RETURN))
+    assert str(tmp_path / "expert.pt") in app.menu.error_message
+
+    tick(app, key(p.K_RIGHT))  # Wraps around from Expert.
+    assert app.menu.level == Level.CASUAL and app.menu.error_message is None
+    tick(app, menu_click(app.menu, "Start Game"))
+    assert app.screen == AppScreen.PLAYING
+
+
 def test_notice_stays_inside_window_for_long_paths(screen):
     font = p.font.Font(None, 24)
     lines = UIRenderer._wrap_text("not found: /" + "very-long-directory/" * 60, font, 440, 5)
@@ -340,9 +394,11 @@ def test_board_does_not_turn_against_the_ai(make_app, tmp_path, side):
 
 def test_cli_defaults_and_overrides():
     args = chess_main.parse_args([])
-    assert args.checkpoint == Path("checkpoints/lichess-1000-1500/best.pt") and args.temperature == 0.5
-    args = chess_main.parse_args(["--checkpoint", "x/y.pt", "--temperature", "0"])
-    assert args.checkpoint == Path("x/y.pt") and args.temperature == 0.0
+    assert (args.checkpoint, args.temperature, args.simulations) == (None, None, None)
+    args = chess_main.parse_args(
+        ["--checkpoint", "x/y.pt", "--temperature", "0", "--simulations", "0"]
+    )
+    assert (args.checkpoint, args.temperature, args.simulations) == (Path("x/y.pt"), 0.0, 0)
 
 
 @pytest.mark.parametrize("value", ["-1", "nan", "inf", "warm"])
