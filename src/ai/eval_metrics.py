@@ -144,7 +144,7 @@ def wdl_scores(probs: np.ndarray, outcomes: np.ndarray) -> tuple[np.ndarray, np.
 
 
 def _search_rank(adapter: ChessAIAdapter, board: chess.Board, action: int) -> int:
-    """Rank of ``action`` by visit count, with ties broken by policy probability."""
+    """Rank of ``action`` in the search: by visits, then policy; lost moves last."""
     indices, result = adapter.search(GameState.from_fen(board.fen(en_passant="fen")))
     return [indices[position] for position in result.ranking].index(action)
 

@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Evaluation with search
-The evaluator SHALL accept a simulation budget that applies to the evaluated model in both arena matches and held-out human move matching, and SHALL record it in the JSON report. For move matching with search, moves SHALL be ranked by visit count, with ties broken by policy probability.
+The evaluator SHALL accept a simulation budget that applies to the evaluated model in both arena matches and held-out human move matching, and SHALL record it in the JSON report. For move matching with search, moves SHALL be ranked by visit count, with ties broken by policy probability and moves found to allow an immediate checkmate last.
 
 #### Scenario: Searching model is evaluated
 - **WHEN** an evaluation runs with a budget of `50` on a test split and against a baseline opponent

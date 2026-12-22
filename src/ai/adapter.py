@@ -226,12 +226,12 @@ class ChessAIAdapter:
                 probs = np.zeros(VOCAB_SIZE)
                 probs[legal_indices[result.ranking[0]]] = 1.0
             else:
-                visits = np.zeros(VOCAB_SIZE)
-                visits[legal_indices] = result.visits
+                weights = np.zeros(VOCAB_SIZE)
+                weights[legal_indices] = result.weights
                 # Log-counts as logits: the softmax then samples from visits ** (1 / temperature).
                 probs = compute_masked_policy_probs(
-                    np.log(np.maximum(visits, 1.0)),
-                    visits > 0,
+                    np.log(np.maximum(weights, 1.0)),
+                    weights > 0,
                     temperature=eff_temp,
                     top_p=eff_top_p,
                 )

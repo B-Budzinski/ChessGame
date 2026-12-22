@@ -126,18 +126,64 @@ def test_average_outcome_is_for_the_side_to_move(wdl):
     assert average == pytest.approx(wdl[::-1])
 
 
-@pytest.mark.parametrize(
-    "fen, blunder, mate",
-    [
-        ("6k1/5ppp/8/8/8/8/5PPP/R5K1 b - - 0 1", "g8h8", "a1a8"),
-        ("r5k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1", "g1h1", "a8a1"),
-    ],
-)
-def test_a_favourite_that_allows_mate_is_abandoned(fen, blunder, mate):
+def flipped(fen, *ucis):
+    """The same position and moves with the colors swapped."""
+    ranks, turn, _, _, half, full = fen.split()
+    ranks = "/".join(reversed(ranks.swapcase().split("/")))
+    fen = f"{ranks} {'b' if turn == 'w' else 'w'} - - {half} {full}"
+    return fen, *(uci.translate(str.maketrans("12345678", "87654321")) for uci in ucis)
+
+
+BACK_RANK = ("6k1/5ppp/8/8/8/8/5PPP/R5K1 b - - 0 1", "g8h8")  # Kh8 allows Ra8 mate.
+
+
+@pytest.mark.parametrize("fen, blunder", [BACK_RANK, flipped(*BACK_RANK)], ids=["black", "white"])
+def test_a_favourite_that_allows_mate_is_never_chosen(fen, blunder):
+    """The policy strongly prefers the blunder and does not point at the mating reply."""
     gs = GameState.from_fen(fen)
-    predictor = StubPredictor({blunder: 3.0}, white=gs.whiteToMove, replies={mate: 2.0})
-    counts, _ = visits(ChessAIAdapter(predictor, simulations=200), gs)
-    assert 0 < counts[blunder] < max(counts.values())
+    predictor = StubPredictor({blunder: 3.0}, white=gs.whiteToMove)
+    adapter = ChessAIAdapter(predictor, simulations=200)
+    indices, result = adapter.search(gs)
+    position = indices.index(encode_uci_move(blunder, white_to_move=gs.whiteToMove))
+
+    assert result.lost.tolist() == [i == position for i in range(len(indices))]
+    assert result.visits[position] == result.visits.max()  # Visits alone would choose it.
+    assert result.ranking[-1] == position
+    for temperature in (0.0, 0.5, 5.0):
+        for seed in range(8):
+            rng = np.random.default_rng(seed)
+            assert adapter.select_move(gs, temperature, 1.0, rng).uci != blunder
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.5])
+def test_an_unvisited_move_is_played_when_every_visited_one_allows_mate(temperature):
+    fen, blunder = BACK_RANK
+    predictor = StubPredictor({blunder: 60.0, "h7h6": 1.0}, white=False, replies={"a1a8": 60.0})
+    adapter = ChessAIAdapter(predictor, simulations=2)
+    counts, _ = visits(adapter, GameState.from_fen(fen))
+    assert counts[blunder] == 2
+    assert adapter.select_move(GameState.from_fen(fen), temperature).uci == "h7h6"
+
+
+# The king has two moves, and a rook mates on the back rank after either.
+ALL_LOSE = ("2k5/6RR/8/8/8/8/8/3K4 b - - 0 1", "c8d8", "c8b8")
+
+
+@pytest.mark.parametrize(
+    "fen, first, second", [ALL_LOSE, flipped(*ALL_LOSE)], ids=["black", "white"]
+)
+def test_when_every_move_allows_mate_the_choice_is_by_visits(fen, first, second):
+    gs = GameState.from_fen(fen)
+    assert {move.getChessNotation() for move in gs.get_all_possible_moves()} == {first, second}
+    predictor = StubPredictor({second: 1.0}, white=gs.whiteToMove)
+    adapter = ChessAIAdapter(predictor, simulations=200)
+    _, result = adapter.search(gs)
+    counts, wdl = visits(adapter, gs)
+
+    assert not result.lost.any()
+    assert sum(counts.values()) == 200 and counts[second] > counts[first] > 0
+    assert wdl[0] > 0.5  # Both mates were found.
+    assert adapter.select_move(gs, 0.0).uci == second
 
 
 def test_a_won_ending_is_preferred_over_a_draw():

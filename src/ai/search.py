@@ -17,7 +17,7 @@ from src.moves import Move
 C_PUCT = 1.5
 UNVISITED_PENALTY = 0.2  # Unvisited moves are valued this much below their parent's average.
 
-_LOSS = np.array([1.0, 0.0, 0.0])
+_CHECKMATED = np.array([1.0, 0.0, 0.0])
 _DRAW = np.array([0.0, 1.0, 0.0])
 
 
@@ -39,17 +39,26 @@ class Evaluation:
 
 @dataclass(frozen=True)
 class SearchResult:
-    """Visits per root move, in the order of the root's ``moves``, and the average outcome."""
+    """What the search found about the root; arrays follow the order of its ``moves``."""
 
     visits: np.ndarray
-    wdl: np.ndarray  # [Loss, Draw, Win] for the side to move.
-    ranking: np.ndarray  # Move positions, most visited first; ties go to the higher prior.
+    lost: np.ndarray  # Moves that must not be played: they allow a mate, and others may not.
+    wdl: np.ndarray  # Average [Loss, Draw, Win] for the side to move.
+    ranking: np.ndarray  # Move positions, most visited first; ties by prior, lost moves last.
+
+    @property
+    def weights(self) -> np.ndarray:
+        """Visits to sample the move from: none for lost moves, and never zero everywhere."""
+        weights = np.where(self.lost, 0, self.visits)
+        if not weights.any():  # Only lost moves were visited.
+            weights[self.ranking[0]] = 1
+        return weights
 
 
 class _Node:
     """A position, with statistics for each of its moves seen by the side to move."""
 
-    __slots__ = ("moves", "priors", "wdl", "visits", "wdl_sums", "children")
+    __slots__ = ("moves", "priors", "wdl", "visits", "wdl_sums", "children", "allows_mate")
 
     def __init__(self, evaluation: Evaluation) -> None:
         count = len(evaluation.moves)
@@ -59,6 +68,11 @@ class _Node:
         self.visits = np.zeros(count, dtype=np.int64)
         self.wdl_sums = np.zeros((count, 3))
         self.children: list[_Node | None] = [None] * count
+        self.allows_mate = np.zeros(count, dtype=bool)  # As far as the search has found.
+
+    def lost(self) -> np.ndarray:
+        """Moves to avoid because they allow mate; none if every move does."""
+        return self.allows_mate & ~self.allows_mate.all()
 
     def select(self) -> int:
         """Position of the move with the best mix of average value and exploration bonus."""
@@ -71,7 +85,7 @@ class _Node:
             average - UNVISITED_PENALTY,
         )
         bonus = C_PUCT * self.priors * math.sqrt(total + 1) / (1 + self.visits)
-        return int(np.argmax(values + bonus))
+        return int(np.argmax(np.where(self.lost(), -np.inf, values + bonus)))
 
 
 def _finished(wdl: np.ndarray) -> _Node:
@@ -80,7 +94,7 @@ def _finished(wdl: np.ndarray) -> _Node:
 
 def _expand(gs: GameState, evaluate: Callable[[GameState], Evaluation]) -> _Node:
     if gs.checkmate:
-        return _finished(_LOSS)
+        return _finished(_CHECKMATED)
     if gs.draw:
         return _finished(_DRAW)
     return _Node(evaluate(gs))
@@ -106,10 +120,12 @@ def run_search(
             raise SearchCancelled
         _simulate(gs, root_node, evaluate)
 
+    lost = root_node.lost()
     return SearchResult(
         visits=root_node.visits,
+        lost=lost,
         wdl=root_node.wdl_sums.sum(axis=0) / simulations,
-        ranking=np.lexsort((-root_node.priors, -root_node.visits)),
+        ranking=np.lexsort((-root_node.priors, -root_node.visits, lost)),
     )
 
 
@@ -132,6 +148,10 @@ def _simulate(
     finally:
         for _ in path:
             gs.undoMove()
+
+    if node.wdl is _CHECKMATED and len(path) > 1:
+        previous, choice = path[-2]  # The move that allowed this mate.
+        previous.allows_mate[choice] = True
 
     wdl = node.wdl
     for parent, choice in reversed(path):

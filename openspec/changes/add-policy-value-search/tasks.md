@@ -3,13 +3,13 @@
 ## 1. Search
 
 - [x] 1.0 Move turn and game-ending logs from `GameState` to the game, and verify with a test that an AI turn logs only the move played, and that a finished game logs its ending once
-- [ ] 1.1 Implement the PUCT search in `src/ai/search.py` over `GameState`, with win/draw/loss backup, exact scores for finished positions and a cancellation check, and verify with stub predictors in `tests/test_search.py`: budget limit, unchanged caller state, sign handling for both colors, avoiding a move that allows mate, preferring a won ending over a draw, repetition from game history, and cancellation
-- [x] 1.2 Connect it to `ChessAIAdapter` with a `simulations` setting that samples from visit counts, and verify that `0` reproduces current moves for fixed seeds, temperature `0` returns the most visited move, and mate in one skips the search
+- [ ] 1.1 Implement the PUCT search in `src/ai/search.py` over `GameState`, with win/draw/loss backup, exact scores for finished positions and a cancellation check, and verify with stub predictors in `tests/test_search.py`: budget limit, unchanged caller state, sign handling for both colors, never choosing a move found to allow mate (both colors, and when every move does), preferring a won ending over a draw, repetition from game history, and cancellation
+- [x] 1.2 Connect it to `ChessAIAdapter` with a `simulations` setting that samples from visit counts, and verify that `0` reproduces current moves for fixed seeds, temperature `0` returns the most visited move that is not lost, and mate in one skips the search
 
 ## 2. Game
 
 - [x] 2.1 Pass the starting FEN and move list to the AI worker, stop obsolete searches early, and add `--simulations` to `main.py` with README docs; verify in `tests/test_async_ai_gameplay.py` that undo, Escape and quit stop a gated long search and that the next AI move starts promptly
-- [ ] 2.2 Measure time per move at 50 and 200 simulations and the longest frame during a search, and verify they stay within 1.5 s and 50 ms on the M3 Pro
+- [ ] 2.2 Measure time per move at 50 and 200 simulations and the longest frame during a search, and verify they stay within 1.5 s per move and 50 ms of work per frame, excluding the frame-rate cap's wait, on the M3 Pro
 
 ## 3. Evaluation
 
