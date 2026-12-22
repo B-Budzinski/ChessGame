@@ -19,7 +19,7 @@ from src.constants import Player
 from src.game_engine import GameState
 from src.moves import Move
 
-DEFAULT_CHECKPOINT = Path("checkpoints/best.pt")
+DEFAULT_CHECKPOINT = Path("checkpoints/lichess-1000-1500/best.pt")
 DEFAULT_TEMPERATURE = 0.5
 
 

@@ -55,15 +55,11 @@ uv run python main.py
 
 The game opens on a start menu where you choose `Human vs AI` or `Human vs Human` and, against the AI, your color. When you play Black, the board is shown from Black's side.
 
-Playing against the AI needs a trained checkpoint; `Human vs Human` does not. To use the one written by the training commands below:
-
-```bash
-uv run python main.py --checkpoint checkpoints/lichess-1000-1500/best.pt
-```
+Playing against the AI needs a trained checkpoint; `Human vs Human` does not. The game looks for the one written by the training commands below; use `--checkpoint` to play against another.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--checkpoint` | `checkpoints/best.pt` | Model to play against |
+| `--checkpoint` | `checkpoints/lichess-1000-1500/best.pt` | Model to play against |
 | `--temperature` | 0.5 | Move variety: 0 always plays the model's top move, higher values are less predictable |
 
 | Control | In the menu | In a game |
@@ -101,6 +97,8 @@ uv run --group train python scripts/prepare_dataset.py \
 | `--max-positions-per-game` | unlimited | Sample at most this many positions per game |
 
 Each game goes entirely to `train` (90%), `val` (5%) or `test` (5%). The output directory is overwritten. If a run is interrupted, the shards written so far remain usable and `manifest.json` records `"complete": false`.
+
+An input that ends early also stops the run with an error, unless a cap was reached first. When the input is a local file, or the server sends no length, two cuts cannot be detected: any cut in a plain `.pgn`, and a cut exactly between two zstd frames in a `.pgn.zst`. For downloaded archives, compare the file with the [published SHA-256 checksum](https://database.lichess.org/standard/sha256sums.txt) first.
 
 ### 2. Train
 

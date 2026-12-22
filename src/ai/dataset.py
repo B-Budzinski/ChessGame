@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -215,9 +216,84 @@ def _is_http_url(source: str | Path) -> bool:
     return str(source).startswith(("http://", "https://"))
 
 
+class PgnSourceError(OSError):
+    """An input archive ended early, is damaged, or could not be read to its end."""
+
+
+# Zstd errors discard the output of the chunk they occur in. Small chunks keep that loss, and
+# the read-ahead past a requested stopping point, to about one zstd block.
+_READ_BYTES: int = 16 * 1024
+
+
+def _read_chunks(stream: Any, source: str, expected_bytes: int | None) -> Iterator[bytes]:
+    """Yield raw bytes, raising if fewer than ``expected_bytes`` arrive."""
+    received = 0
+    while True:
+        try:
+            chunk = stream.read(_READ_BYTES)
+        except (OSError, http.client.HTTPException) as exc:
+            raise PgnSourceError(
+                f"Reading {source} failed after {received:,} bytes: {exc!r}"
+            ) from exc
+        if not chunk:
+            break
+        received += len(chunk)
+        yield chunk
+    if expected_bytes is not None and received < expected_bytes:
+        raise PgnSourceError(
+            f"{source} ended early: received {received:,} of {expected_bytes:,} bytes"
+        )
+
+
+def _decompress_chunks(chunks: Iterator[bytes], source: str) -> Iterator[bytes]:
+    """Decompress concatenated zstd frames, raising if the last one is unfinished."""
+    import zstandard as zstd
+
+    # Lichess archives are pzstd output: many concatenated frames. ``stream_reader`` can
+    # read across them, but cannot tell a finished last frame from a cut one.
+    decompressor = zstd.ZstdDecompressor()
+    frame = decompressor.decompressobj()
+    try:
+        for chunk in chunks:
+            while chunk:
+                if frame.eof:
+                    frame = decompressor.decompressobj()
+                data = frame.decompress(chunk)
+                if data:
+                    yield data
+                chunk = frame.unused_data
+    except zstd.ZstdError as exc:
+        raise PgnSourceError(f"{source} is not valid zstd data: {exc}") from exc
+    if not frame.eof:
+        raise PgnSourceError(f"{source} ended early: its last zstd frame is incomplete")
+
+
+class _ChunkReader(io.RawIOBase):
+    """Raw binary stream over an iterator of non-empty byte chunks."""
+
+    def __init__(self, chunks: Iterator[bytes]) -> None:
+        self._chunks = chunks
+        self._pending = memoryview(b"")
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        if not self._pending:
+            self._pending = memoryview(next(self._chunks, b""))
+        count = min(len(buffer), len(self._pending))
+        buffer[:count] = self._pending[:count]
+        self._pending = self._pending[count:]
+        return count
+
+
 @contextmanager
 def open_pgn_stream(source: str | Path, timeout: float = 30.0) -> Iterator[TextIO]:
-    """Stream uncompressed ``.pgn`` or compressed ``.pgn.zst`` from disk or HTTP(S)."""
+    """Stream uncompressed ``.pgn`` or compressed ``.pgn.zst`` from disk or HTTP(S).
+
+    Reading to the end raises :class:`PgnSourceError` if the input turns out to be cut off:
+    fewer bytes than the HTTP ``Content-Length``, or an unfinished zstd frame.
+    """
     source_str = str(source)
     is_http = _is_http_url(source_str)
     parsed_path = (
@@ -225,57 +301,29 @@ def open_pgn_stream(source: str | Path, timeout: float = 30.0) -> Iterator[TextI
     )
     is_zst = parsed_path.lower().endswith(".zst")
 
+    raw_stream: Any
+    expected_bytes: int | None = None
     if is_http:
         request = urllib.request.Request(
             source_str,
             headers={"User-Agent": "chess-game-dataset-pipeline/1.0"},
         )
-        raw_stream: Any = urllib.request.urlopen(request, timeout=timeout)
+        raw_stream = urllib.request.urlopen(request, timeout=timeout)
+        # Parsed Content-Length; None if absent or overridden by chunked encoding.
+        expected_bytes = raw_stream.length
     else:
         raw_stream = open(Path(source), "rb")
 
-    zst_reader: Any = None
-    text_stream: io.TextIOWrapper | None = None
-    try:
+    with raw_stream:
+        chunks = _read_chunks(raw_stream, source_str, expected_bytes)
         if is_zst:
-            import zstandard as zstd
-
-            dctx = zstd.ZstdDecompressor()
-            zst_reader = dctx.stream_reader(
-                # Lichess archives are pzstd output: many concatenated frames.
-                raw_stream,
-                read_across_frames=True,
-                closefd=False,
-            )
-            text_stream = io.TextIOWrapper(
-                zst_reader,
-                encoding="utf-8",
-                errors="replace",
-                newline="",
-            )
-        else:
-            text_stream = io.TextIOWrapper(
-                raw_stream,
-                encoding="utf-8",
-                errors="replace",
-                newline="",
-            )
-        yield text_stream
-    finally:
-        if text_stream is not None:
-            try:
-                text_stream.detach()
-            except Exception:
-                pass
-        if zst_reader is not None:
-            try:
-                zst_reader.close()
-            except Exception:
-                pass
-        try:
-            raw_stream.close()
-        except Exception:
-            pass
+            chunks = _decompress_chunks(chunks, source_str)
+        yield io.TextIOWrapper(
+            io.BufferedReader(_ChunkReader(chunks), buffer_size=128 * 1024),
+            encoding="utf-8",
+            errors="replace",
+            newline="",
+        )
 
 
 def iter_filtered_games(
@@ -409,7 +457,8 @@ def prepare_dataset(
     """Stream `.pgn` / `.pgn.zst` inputs and write sharded `.npy` splits + `manifest.json`.
 
     The manifest is refreshed after every shard flush, so an interrupted run (dropped
-    HTTP stream, Ctrl-C) leaves a loadable dataset marked ``"complete": false``.
+    HTTP stream, Ctrl-C) leaves a loadable dataset marked ``"complete": false``. An input
+    that ends early raises :class:`PgnSourceError`, unless a cap stopped reading before that.
     """
     import chess
 

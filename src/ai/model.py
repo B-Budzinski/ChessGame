@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+import zipfile
 
 import numpy as np
 
@@ -49,10 +50,25 @@ def __getattr__(name: str) -> Any:
 
 
 def load_checkpoint(path: str | Path) -> dict[str, Any]:
-    """Load a checkpoint onto the CPU, rejecting incompatible schema/encoding versions."""
+    """Load a checkpoint onto the CPU.
+
+    Raises ``OSError`` if the file cannot be opened, and ``ValueError`` with a one-line
+    message if it is corrupt, incompatible, or lacks a usable config or weights.
+    """
     import torch
 
-    checkpoint = torch.load(Path(path), map_location="cpu", weights_only=True)
+    with open(path, "rb") as file:
+        # Bad files fail in many ways inside zipfile, pickle and torch. PyTorch's own message
+        # is left out because it can suggest the unsafe weights_only=False.
+        try:
+            with zipfile.ZipFile(file) as archive:
+                damaged = archive.testzip()  # torch.load does not verify checksums.
+            if damaged is not None:
+                raise ValueError(f"bad checksum: {damaged}")
+            file.seek(0)
+            checkpoint = torch.load(file, map_location="cpu", weights_only=True)
+        except Exception as exc:
+            raise ValueError(f"{path} is corrupt or not a chess model checkpoint") from exc
     if not isinstance(checkpoint, dict):
         raise ValueError(f"{path} is not a chess model checkpoint")
     for key, expected in (
@@ -64,6 +80,18 @@ def load_checkpoint(path: str | Path) -> dict[str, Any]:
                 f"Incompatible checkpoint {path}: {key}={checkpoint.get(key)!r}, "
                 f"expected {expected}"
             )
+    config = checkpoint.get("model_config")
+    if not isinstance(config, dict) or any(type(value) is not int for value in config.values()):
+        raise ValueError(f"Invalid checkpoint {path}: model_config is missing or malformed")
+    try:
+        ModelConfig(**config)
+    except (TypeError, ValueError) as exc:  # Unknown names or out-of-range values.
+        raise ValueError(f"Invalid checkpoint {path}: bad model_config: {exc}") from exc
+    state = checkpoint.get("state_dict")
+    if not isinstance(state, dict) or not all(
+        isinstance(key, str) and isinstance(value, torch.Tensor) for key, value in state.items()
+    ):
+        raise ValueError(f"Invalid checkpoint {path}: state_dict is missing or malformed")
     return checkpoint
 
 
@@ -82,8 +110,13 @@ class TorchPolicyValuePredictor:
         from src.ai.network import ChessSEResNet
 
         checkpoint = load_checkpoint(path)
-        model = ChessSEResNet(ModelConfig(**checkpoint["model_config"]))
-        model.load_state_dict(checkpoint["state_dict"])
+        try:
+            model = ChessSEResNet(ModelConfig(**checkpoint["model_config"]))
+            model.load_state_dict(checkpoint["state_dict"])
+        except RuntimeError as exc:  # Mismatched weights, or a config too large to build.
+            raise ValueError(
+                f"Invalid checkpoint {path}: state_dict does not match its model_config"
+            ) from exc
         return cls(model, device=device)
 
     def predict(self, board_tensor: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

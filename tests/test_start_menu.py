@@ -303,7 +303,7 @@ def test_bottom_right_click_as_black_selects_a8(make_app, tmp_path):
 
 def test_cli_defaults_and_overrides():
     args = chess_main.parse_args([])
-    assert args.checkpoint == Path("checkpoints/best.pt") and args.temperature == 0.5
+    assert args.checkpoint == Path("checkpoints/lichess-1000-1500/best.pt") and args.temperature == 0.5
     args = chess_main.parse_args(["--checkpoint", "x/y.pt", "--temperature", "0"])
     assert args.checkpoint == Path("x/y.pt") and args.temperature == 0.0
 

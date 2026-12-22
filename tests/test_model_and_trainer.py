@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 import subprocess
 import sys
@@ -145,6 +146,73 @@ def test_evaluate_matches_direct_computation(dataset_dir, tmp_path):
     assert metrics["value_loss"] == pytest.approx(loss(value, wdl).item(), rel=1e-4)
     assert metrics["top1"] == pytest.approx((ranks < 1).float().mean().item())
     assert metrics["top3"] == pytest.approx((ranks < 3).float().mean().item())
+
+
+def test_evaluate_reports_accuracy_by_rank_of_the_human_move(dataset_dir, tmp_path):
+    trainer = make_trainer(dataset_dir, tmp_path, batch_size=7)
+    data = trainer.train_data
+    _, actions, _ = data.get_batch_tensors(range(len(data)))
+    # Per ten positions the human move is ranked first 3 times, second 2, third 1, fourth 4.
+    ranks = torch.tensor([0, 0, 0, 1, 1, 2, 3, 3, 3, 3]).repeat(len(data) // 10)
+    assert len(ranks) == len(data)
+    logits = torch.zeros(len(data), 4672)
+    for row, (action, rank) in enumerate(zip(actions.tolist(), ranks.tolist())):
+        logits[row, action] = 1.0
+        better = [(action + offset) % 4672 for offset in range(1, rank + 1)]
+        logits[row, better] = torch.arange(2.0, 2.0 + rank)
+
+    class FixedPredictions(torch.nn.Module):
+        row = 0
+
+        def forward(self, boards):
+            start, self.row = self.row, self.row + len(boards)
+            return logits[start : self.row], torch.zeros(len(boards), 3)
+
+    trainer.model = FixedPredictions()
+    metrics = trainer.evaluate(data)
+    assert metrics["top1"] == pytest.approx(0.3)
+    assert metrics["top3"] == pytest.approx(0.6)
+
+
+def test_best_checkpoint_changes_only_when_validation_policy_loss_improves(
+    dataset_dir, tmp_path, monkeypatch
+):
+    trainer = make_trainer(dataset_dir, tmp_path, epochs=5)
+    policy_losses = iter([3.0, 2.0, 2.5, 2.0, 1.0])
+    best_epochs = []
+
+    def fake_evaluate(dataset):
+        if trainer.epoch:  # best.pt as left by the previous epoch.
+            best_epochs.append(torch.load(tmp_path / "best.pt", weights_only=True)["epoch"])
+        # The other metrics keep improving, so only policy_loss can explain the choice.
+        return {
+            "policy_loss": next(policy_losses),
+            "value_loss": 1.0 / (trainer.epoch + 1),
+            "top1": trainer.epoch / 10,
+            "top3": trainer.epoch / 10,
+        }
+
+    monkeypatch.setattr(trainer, "evaluate", fake_evaluate)
+    trainer.train()
+    best = torch.load(tmp_path / "best.pt", weights_only=True)
+    assert [*best_epochs, best["epoch"]] == [1, 2, 2, 2, 5]
+    assert best["val_metrics"]["policy_loss"] == 1.0
+
+
+def test_training_step_follows_the_joint_policy_and_outcome_loss(dataset_dir, tmp_path):
+    trainer = make_trainer(
+        dataset_dir, tmp_path, epochs=1, batch_size=1024, value_weight=0.3, grad_clip_norm=1e9
+    )
+    reference = copy.deepcopy(trainer.model).train()
+    trainer.train()  # One full-batch step, whose gradients stay on the model.
+
+    boards, actions, wdl = trainer.train_data.get_batch_tensors(range(len(trainer.train_data)))
+    policy_logits, wdl_logits = reference(boards)
+    cross_entropy = torch.nn.functional.cross_entropy
+    (cross_entropy(policy_logits, actions) + 0.3 * cross_entropy(wdl_logits, wdl)).backward()
+    for (name, got), expected in zip(trainer.model.named_parameters(), reference.parameters()):
+        assert got.grad is not None, f"{name} is not trained"
+        torch.testing.assert_close(got.grad, expected.grad, rtol=1e-3, atol=1e-5)
 
 
 def test_resumed_run_matches_uninterrupted_run(dataset_dir, tmp_path, monkeypatch):
