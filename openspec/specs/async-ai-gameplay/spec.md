@@ -33,3 +33,10 @@ During an active game, the UI SHALL visually highlight the origin and destinatio
 #### Scenario: Completed AI move highlights origin and destination squares
 - **WHEN** the AI executes a move on the board
 - **THEN** the thinking indicator clears and the move's start and end squares are highlighted until the next move or undo occurs
+
+### Requirement: Prompt cancellation of a running search
+When undo, Escape or closing the window makes a running AI search obsolete, the game controller SHALL stop that search early, so that the next AI move does not wait for the remaining simulations.
+
+#### Scenario: Undo during a long search
+- **WHEN** the player presses `z` while the AI is searching with a large budget and then makes another move
+- **THEN** the old search stops before using its remaining budget, its result is discarded, and the AI starts on the new position
