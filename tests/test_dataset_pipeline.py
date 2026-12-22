@@ -1,9 +1,9 @@
 from contextlib import contextmanager
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import threading
@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 import torch
 from torch.utils.data import DataLoader
+import zstandard
 
 from pgn_helpers import game_url, make_game, urls_for_split, write_archive
 from src.ai import dataset as dataset_module
@@ -22,6 +23,7 @@ from src.ai.dataset import (
     SPLITS,
     DatasetFilterConfig,
     PackedChessDataset,
+    PgnSourceError,
     assign_game_split,
     extract_game_id,
     parse_time_control_base_seconds,
@@ -72,24 +74,129 @@ def test_reads_every_game_from_plain_and_multi_frame_archives(tmp_path, name, fr
     assert manifest["stats"]["total_positions"] == 12 * 16
 
 
-def test_streams_from_http_url(tmp_path):
-    write_archive(tmp_path / "a.pgn.zst", [make_game()])
+@pytest.fixture
+def serve():
+    """Return ``serve(name, body, length)``: a URL whose response declares ``length``."""
+    responses: dict[str, tuple[bytes, int | None]] = {}
 
-    class QuietHandler(SimpleHTTPRequestHandler):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body, length = responses[self.path]
+            self.send_response(200)
+            if length is not None:
+                self.send_header("Content-Length", str(length))
+            self.end_headers()
+            self.wfile.write(body)  # The connection closes after this.
+
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(
-        ("127.0.0.1", 0), partial(QuietHandler, directory=str(tmp_path))
-    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        url = f"http://127.0.0.1:{server.server_port}/a.pgn.zst"
-        manifest = prepare_dataset(url, tmp_path / "out")
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert manifest["stats"]["total_positions"] == 16
+
+    def add(name, body, length):
+        responses[f"/{name}"] = (body, length)
+        return f"http://127.0.0.1:{server.server_port}/{name}"
+
+    yield add
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("name", ["a.pgn", "a.pgn.zst"])
+@pytest.mark.parametrize("send_length", [True, False])
+def test_streams_from_http_url(tmp_path, serve, name, send_length):
+    games = [make_game(game_url(f"g{i}"), seed=i) for i in range(6)]
+    body = write_archive(tmp_path / name, games, frames=3).read_bytes()
+    url = serve(name, body, len(body) if send_length else None)
+    manifest = prepare_dataset(url, tmp_path / "out")
+    assert manifest["complete"] is True
+    assert manifest["stats"]["games_accepted"] == 6
+
+
+def cut_source(kind: str, tmp_path: Path, serve) -> str:
+    """Create a 40-game input that ends early, or is damaged, after at least 10 games."""
+    games = [make_game(game_url(f"g{i}"), seed=i) for i in range(40)]
+    name = "a.pgn" if kind == "http pgn" else "a.pgn.zst"
+    path = write_archive(tmp_path / name, games, frames=1 if name == "a.pgn" else 8)
+    body = path.read_bytes()
+    cut = body[: len(body) * 6 // 10]
+    if kind.startswith("http"):
+        return serve(name, cut, None if kind == "http zst without length" else len(body))
+    path.write_bytes(cut if kind == "local zst" else cut + b"garbage" * 100)
+    return str(path)
+
+
+CUT_KINDS = ["http zst", "http pgn", "http zst without length", "local zst", "damaged local zst"]
+
+
+@pytest.mark.parametrize("kind", CUT_KINDS)
+def test_input_that_ends_early_is_an_error(tmp_path, serve, kind):
+    source = cut_source(kind, tmp_path, serve)
+    with pytest.raises(PgnSourceError) as error:
+        prepare_dataset(source, tmp_path / "out", DatasetFilterConfig(shard_size=50))
+
+    assert source in str(error.value)
+    manifest = json.loads((tmp_path / "out/manifest.json").read_text())
+    assert manifest["complete"] is False
+    assert 10 <= manifest["stats"]["games_accepted"] < 40
+    total = sum(len(PackedChessDataset(tmp_path / "out", s)) for s in SPLITS)
+    assert total == manifest["stats"]["total_positions"]
+
+
+@pytest.mark.parametrize("cap", [{"max_games": 5}, {"max_positions": 75}])
+@pytest.mark.parametrize("kind", CUT_KINDS)
+def test_cap_reached_before_the_cut_is_a_complete_run(tmp_path, serve, kind, cap):
+    source = cut_source(kind, tmp_path, serve)
+    manifest = prepare_dataset(source, tmp_path / "out", DatasetFilterConfig(**cap))
+    assert manifest["complete"] is True
+    assert manifest["stats"]["games_accepted"] == 5
+
+
+def test_length_mismatch_is_reported_even_between_zstd_frames(tmp_path, serve):
+    frames = [
+        write_archive(tmp_path / "a.pgn.zst", [make_game(game_url(name))]).read_bytes()
+        for name in ("a", "b")
+    ]
+    url = serve("a.pgn.zst", frames[0], len(frames[0] + frames[1]))
+    with pytest.raises(PgnSourceError, match=f"{len(frames[0])} of"):
+        prepare_dataset(url, tmp_path / "out")
+
+
+def test_dropped_connection_names_the_source():
+    class Dropping:
+        def read(self, size):
+            raise ConnectionResetError("reset by peer")
+
+    with pytest.raises(PgnSourceError, match="http://x/a.pgn.*reset by peer"):
+        list(dataset_module._read_chunks(Dropping(), "http://x/a.pgn", None))
+
+
+@pytest.mark.parametrize("cut", [0, 10, -3])
+def test_barely_started_and_barely_unfinished_zstd_files_are_errors(tmp_path, cut):
+    archive = write_archive(tmp_path / "a.pgn.zst", [make_game()])
+    archive.write_bytes(archive.read_bytes()[:cut])
+    with pytest.raises(PgnSourceError, match="incomplete"):
+        prepare_dataset(archive, tmp_path / "out")
+
+
+def test_reads_pzstd_archives_with_skippable_and_large_frames(tmp_path):
+    # pzstd puts a skippable frame before each data frame. Random comments keep the
+    # compressed frames larger than one read, so frames and reads do not line up.
+    rng = np.random.default_rng(0)
+    games = [
+        f"{make_game(game_url(f'g{i}'), seed=i).rstrip()}\n{{{rng.bytes(30_000).hex()}}}\n\n"
+        for i in range(6)
+    ]
+    frames = [zstandard.compress("".join(games[i : i + 2]).encode()) for i in range(0, 6, 2)]
+    assert min(map(len, frames)) > 2 * dataset_module._READ_BYTES
+    path = tmp_path / "a.pgn.zst"
+    path.write_bytes(
+        b"".join(struct.pack("<III", 0x184D2A50, 4, len(frame)) + frame for frame in frames)
+    )
+    with dataset_module.open_pgn_stream(path) as handle:
+        assert handle.read() == "".join(games)
+    assert prepare_dataset(path, tmp_path / "out")["complete"] is True
 
 
 def test_position_cap_stops_reading_and_flushes_valid_dataset(tmp_path):
@@ -375,3 +482,14 @@ def test_cli(tmp_path):
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["stats"]["total_positions"] == 20
     assert sum(len(PackedChessDataset(tmp_path / "out", s)) for s in SPLITS) == 20
+
+
+def test_cli_reports_a_cut_input_without_a_traceback(tmp_path):
+    archive = write_archive(tmp_path / "a.pgn.zst", [make_game()])
+    archive.write_bytes(archive.read_bytes()[:-3])
+    command = [sys.executable, str(ROOT / "scripts/prepare_dataset.py")]
+    command += ["--input", str(archive), "--output-dir", str(tmp_path / "out")]
+    result = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path)
+    assert result.returncode == 1 and result.stdout == ""
+    assert result.stderr.splitlines()[-1].startswith(f"error: {archive} ended early")
+    assert "Traceback" not in result.stderr

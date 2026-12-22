@@ -131,11 +131,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         shard_size=args.shard_size,
         seed=args.seed,
     )
-    manifest = prepare_dataset(
-        inputs=args.inputs,
-        output_dir=args.output_dir,
-        config=config,
-    )
+    try:
+        manifest = prepare_dataset(
+            inputs=args.inputs,
+            output_dir=args.output_dir,
+            config=config,
+        )
+    except OSError as exc:  # Includes PgnSourceError.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     summary = {
         "output_dir": str(args.output_dir),
         "stats": manifest["stats"],

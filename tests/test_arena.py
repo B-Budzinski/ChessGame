@@ -476,6 +476,59 @@ def test_cli_reports_bad_inputs_briefly(checkpoint, args, message, capsys):
     assert captured.out == ""
 
 
+def _edited(**changes):
+    def write(good, path):
+        data = torch.load(good, weights_only=True)
+        data.update(changes)
+        torch.save({key: value for key, value in data.items() if value is not None}, path)
+
+    return write
+
+
+def _flip_weight_byte(good, path):
+    data = bytearray(good.read_bytes())
+    weights = torch.load(good, weights_only=True)["state_dict"]["trunk.0.0.weight"]
+    data[data.index(weights.numpy().tobytes())] ^= 0xFF
+    path.write_bytes(data)
+
+
+BAD_CHECKPOINTS = {
+    "empty": lambda good, path: path.touch(),
+    "garbage": lambda good, path: path.write_bytes(b"not a checkpoint" * 100),
+    "truncated": lambda good, path: path.write_bytes(good.read_bytes()[:-2000]),
+    "flipped byte": _flip_weight_byte,
+    "unsafe pickle": lambda good, path: torch.save({"path": Path("x")}, path),
+    "other data": lambda good, path: torch.save([1, 2], path),
+    "no model_config": _edited(model_config=None),
+    "model_config type": _edited(model_config=[16, 1]),
+    "model_config name": _edited(model_config={"width": 16}),
+    "model_config value type": _edited(model_config={**vars(TINY), "channels": "16"}),
+    "model_config range": _edited(model_config={**vars(TINY), "blocks": 0}),
+    "model_config too large": _edited(model_config={**vars(TINY), "channels": 10**12}),
+    "no state_dict": _edited(state_dict=None),
+    "state_dict type": _edited(state_dict=[1]),
+    "state_dict value type": _edited(state_dict={"trunk": "x"}),
+    "state_dict mismatch": _edited(state_dict={"trunk": torch.zeros(1)}),
+}
+
+
+@pytest.mark.parametrize("kind", BAD_CHECKPOINTS)
+def test_cli_reports_unusable_checkpoints_in_one_line(checkpoint, tmp_path, kind, capsys):
+    from scripts.evaluate_model import main
+
+    bad = tmp_path / "bad.pt"
+    BAD_CHECKPOINTS[kind](checkpoint, bad)
+    for args in (
+        ["--checkpoint", bad, "--opponent", "random"],
+        ["--checkpoint", checkpoint, "--opponent", "checkpoint", "--opponent-checkpoint", bad],
+    ):
+        assert main([str(arg) for arg in args]) == 1
+        captured = capsys.readouterr()
+        assert captured.err.startswith("error: ") and captured.err.count("\n") == 1
+        assert str(bad) in captured.err and "weights_only" not in captured.err
+        assert captured.out == ""
+
+
 @pytest.mark.parametrize(
     "args, message",
     [

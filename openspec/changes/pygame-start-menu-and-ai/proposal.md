@@ -8,7 +8,7 @@ Once we have a trained and evaluated `1000–1500` Elo checkpoint, players need 
 
 - **In-window Pygame Start Menu & perspective handling**: Add an interactive start-menu screen (`Human vs AI` / `Human vs Human`, `White` / `Black` / `Random` side selection, `Start Game` action, and `Escape` return-to-menu shortcut), automatically flip board rendering and mouse-click square mapping when the human plays Black against the AI, and surface a non-crashing status notice if no model checkpoint is found on disk.
 - **Non-blocking asynchronous AI opponent controller**: Add a single-worker background turn executor (`src/ai/game_controller.py`) that runs `ChessAIAdapter.select_move()` off the Pygame event thread (with a short natural response pacing floor and last-move square highlighting), blocks human board clicks during AI turns, and makes `'z'` undo in `Human vs AI` mode cleanly cancel in-flight inference and roll back to the human's prior decision point.
-- **Optional CLI overrides**: Support `--checkpoint <path>` and `--temperature <float>` flags in `main.py` (defaulting to `checkpoints/best.pt` and `temperature=0.5`) so different trained personas can be launched directly from the terminal.
+- **Optional CLI overrides**: Support `--checkpoint <path>` and `--temperature <float>` flags in `main.py` (defaulting to `checkpoints/lichess-1000-1500/best.pt` and `temperature=0.5`) so different trained personas can be launched directly from the terminal.
 
 ## Capabilities
 
