@@ -9,7 +9,7 @@ class GameConstants(StrEnum):
     HEIGHT = '512'
     DIMENSION = '8'
     SQ_SIZE = '64'  # HEIGHT // DIMENSION (512 // 8)
-    MAX_FPS = '15'
+    MAX_FPS = '30'
 
 class UIConstants(IntEnum):
     """

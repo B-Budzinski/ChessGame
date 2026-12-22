@@ -51,6 +51,31 @@ uv run python main.py
 - Press 'z' to undo the last move
 - When a pawn reaches the opposite end of the board, a promotion dialog will appear
 
+## Playing Against the AI
+
+The game opens on a start menu where you choose `Human vs AI` or `Human vs Human` and, against the AI, your color. When you play Black, the board is shown from Black's side.
+
+Playing against the AI needs a trained checkpoint; `Human vs Human` does not. To use the one written by the training commands below:
+
+```bash
+uv run python main.py --checkpoint checkpoints/lichess-1000-1500/best.pt
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--checkpoint` | `checkpoints/best.pt` | Model to play against |
+| `--temperature` | 0.5 | Move variety: 0 always plays the model's top move, higher values are less predictable |
+
+| Control | In the menu | In a game |
+| --- | --- | --- |
+| Mouse | Choose options, start | Select and move pieces |
+| Arrow keys | Choose options | |
+| Enter | Start the game | |
+| `z` | | Take back your last move and the AI's reply |
+| Escape | | Abandon the game and return to the menu |
+
+If the checkpoint is missing or unusable, the menu says so and you can still start a `Human vs Human` game. If the AI fails to move during a game, press `z` to take back your move and try again.
+
 ## Training the AI Model
 
 The AI imitates 1000-1500 Elo players and is trained on [Lichess games](https://database.lichess.org/#standard_games). Training is offline; install its dependencies with `uv sync --group train`.
