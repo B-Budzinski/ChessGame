@@ -318,6 +318,48 @@ def test_failing_worker_stops_the_match(tmp_path, how, message):
     assert_exited(pids)
 
 
+class StuckAsBlack(RandomOpponent):
+    """Hangs as Black. As White, waits for that and then plays, or fails if ``fails``."""
+
+    def __init__(self, fails, folder):
+        self.fails = fails
+        self.stuck, self.closed = folder / "stuck", folder / "closed"
+        self.is_stuck = False
+
+    def choose_uci_move(self, gs, board, rng):
+        if not gs.whiteToMove:
+            self.is_stuck = True
+            self.stuck.write_text(str(os.getpid()))
+            time.sleep(600)
+        while not self.stuck.exists():
+            time.sleep(0.01)
+        if self.fails:
+            raise RuntimeError("boom")
+        return super().choose_uci_move(gs, board, rng)
+
+    def close(self):
+        if self.is_stuck:
+            self.closed.touch()
+
+
+def stuck_players(fails, folder):
+    return StuckAsBlack(fails, folder), RandomOpponent()
+
+
+@pytest.mark.parametrize("cause", ["failure", "interrupt"])
+def test_stopped_match_terminates_the_remaining_workers(tmp_path, cause):
+    """A terminated worker closes its players; one that had to be killed could not."""
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    build = partial(stuck_players, cause == "failure", tmp_path)
+    with pytest.raises(ArenaError if cause == "failure" else KeyboardInterrupt):
+        play_parallel_match(build, 2, num_games=2, max_plies=6, on_game=interrupt)
+    assert (tmp_path / "closed").exists()
+    assert_exited([int((tmp_path / "stuck").read_text())])
+
+
 def test_parallel_match_rejects_bad_requests():
     build = partial(failing_players, "never", os.devnull)
     with pytest.raises(ValueError, match="workers"):

@@ -140,6 +140,21 @@ def test_level_selection_with_mouse():
     assert menu.level == Level.EXPERT
 
 
+def test_level_row_has_a_caption(screen):
+    menu = MenuState()
+    assert menu.mode == GameMode.HUMAN_VS_AI
+    UIRenderer(screen).draw_start_menu(menu)
+
+    text = p.font.Font(None, 24).render("Level", True, p.Color("gray30"))
+    expected = p.Surface(text.get_size())
+    expected.fill(p.Color("gray95"))
+    expected.blit(text, (0, 0))
+    first = next(button for button in menu.buttons() if button.row == MenuRow.LEVEL)
+    area = text.get_rect(bottomleft=(first.rect.left, first.rect.top - 6))
+    drawn = p.image.tobytes(screen.subsurface(area), "RGB")
+    assert drawn == p.image.tobytes(expected, "RGB")
+
+
 def test_level_stays_selected_after_escape(make_app, tmp_path):
     app = make_app(make_controller(tmp_path))
     tick(app, menu_click(app.menu, "Expert"), key(p.K_RETURN))
