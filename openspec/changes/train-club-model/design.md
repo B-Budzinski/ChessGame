@@ -42,7 +42,7 @@ Training speed on `mps` at batch size 512:
 ### 4. How the result is judged
 - **Human-likeness**: top-1 accuracy on the new dataset's test split, compared with the current model on the same positions. The club model must be higher.
 - **Strength**: matches against Stockfish with 0 and 200 simulations, plus a direct match between the two models at the same budget.
-- If the club model is not stronger with search, `add-difficulty-levels` uses whichever model measures best for its Expert level.
+- `add-difficulty-levels` ships first with the current model at every level. If the club model wins the direct match with search, Club and Expert switch to it and Expert's budget is tuned again; Casual keeps the current model.
 
 ## Risks / Trade-offs
 

@@ -7,7 +7,7 @@ When `Human vs AI` is selected, the start menu SHALL offer the levels `Casual`, 
 
 #### Scenario: Levels play with different settings
 - **WHEN** the player starts a game at `Casual`, returns to the menu, and starts another at `Expert`
-- **THEN** the first game uses the casual model without search and the second uses the Expert level's model and search budget
+- **THEN** the first game plays without search and the second uses the Expert level's model and search budget
 
 #### Scenario: Levels are hidden for two players
 - **WHEN** the player selects `Human vs Human`
@@ -30,5 +30,5 @@ When the player attempts to start a `Human vs AI` game and the model checkpoint 
 - **THEN** the start menu displays a missing-checkpoint notice and continues accepting mode changes or `Human vs Human` game start
 
 #### Scenario: Only one level is unavailable
-- **WHEN** the `Club` model file is missing and the `Casual` one exists
+- **WHEN** levels are configured with different model files, and the `Club` file is missing while the `Casual` one exists
 - **THEN** starting `Club` shows a notice naming the missing file, and choosing `Casual` clears the notice and starts normally

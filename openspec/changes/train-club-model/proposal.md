@@ -23,7 +23,7 @@ None. The existing dataset, training and evaluation tools already support this; 
 
 ## Impact
 
-- New `docs/models.md` and README commands. No code changes are expected.
+- New `docs/models.md` and README commands. The only code change is the level table, if the club model wins.
 - New local, git-ignored files: about 3 GB in `data/lichess-1900-2400` and a checkpoint in `checkpoints/lichess-1900-2400`.
 - About 50 minutes of extraction and 6-7 hours of GPU time on the M3 Pro.
 - The comparison with search needs `add-policy-value-search`; the dataset and training do not, so they can run while that change is being built.

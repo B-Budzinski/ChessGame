@@ -18,13 +18,14 @@
 | Level | Checkpoint | Simulations | Temperature |
 | --- | --- | --- | --- |
 | Casual | `checkpoints/lichess-1000-1500/best.pt` | 0 | 0.5 |
-| Club | `checkpoints/lichess-1900-2400/best.pt` | 0 | 0.5 |
-| Expert | `checkpoints/lichess-1900-2400/best.pt` | 200, then tuned | 0.5 |
+| Club | `checkpoints/lichess-1000-1500/best.pt` | 50 | 0.5 |
+| Expert | `checkpoints/lichess-1000-1500/best.pt` | 200, then tuned | 0.5 |
 
-- Expert's budget is tuned until it scores 45-55% against Stockfish at `UCI_Elo` 2000. If the current model measures better with search, Expert uses that checkpoint.
+- Expert's budget is tuned until it scores 45-55% against Stockfish at `UCI_Elo` 2000. In the prototype, 50 simulations implied about 1670 and 200 about 1980.
+- `train-club-model` later decides whether Club and Expert switch to its checkpoint.
 
 ### 2. Cache one predictor per checkpoint
-- **Rationale**: Club and Expert share a model, and switching levels should not reload files. Each network takes under 20 MB.
+- **Rationale**: the levels share a model today, and switching levels should not reload files. Later levels may use another file; each network takes under 20 MB.
 
 ### 3. Overrides
 - `--checkpoint`, `--simulations` and `--temperature` default to "not set", and replace only their own value in the chosen level.
@@ -36,4 +37,4 @@
 
 - [Another session has a `feat/keyboard-cursor` branch that may touch the same input code] → check it before starting, and rebase on whichever lands first.
 - [The notice area may overlap the new row] → check rendered screenshots with the longest message.
-- [Club and Expert are unavailable until the club model is trained] → the per-level notice explains what is missing, and Casual still works.
+- [All levels share the habits of 1000-1500 players, corrected by search] → `train-club-model` addresses this.
