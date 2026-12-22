@@ -8,6 +8,6 @@
 
 ## 2. Integration
 
-- [ ] 2.1 With the current checkpoint, tune Expert's budget until it scores 45-55% over 200 games against Stockfish at `UCI_Elo` 2000, verify each move takes at most 1.5 s, and record the results in a new `docs/models.md` linked from `README.md`
+- [ ] 2.1 Verify that each level's moves take at most 1.5 s, and record the levels, their settings and the measured strengths from `design.md` in a new `docs/models.md` linked from `README.md`
 - [ ] 2.2 Verify that Casual loses to Club, and Club loses to Expert, by a margin whose 95% range excludes zero over 100 games each
 - [ ] 2.3 Verify the full test suite passes
