@@ -31,7 +31,7 @@ cd ChessGame
 uv sync
 ```
 
-   To also install model training dependencies (`torch`, `chess`, `numpy`, `zstandard`, `tqdm`):
+   To also install the offline training dependencies (`chess`, `zstandard`, `tqdm`):
 ```bash
 uv sync --group train
 ```
@@ -51,12 +51,64 @@ uv run python main.py
 - Press 'z' to undo the last move
 - When a pawn reaches the opposite end of the board, a promotion dialog will appear
 
+## Training the AI Model
+
+The AI imitates 1000-1500 Elo players and is trained on [Lichess games](https://database.lichess.org/#standard_games). Training is offline; install its dependencies with `uv sync --group train`.
+
+### 1. Prepare a dataset
+
+```bash
+uv run --group train python scripts/prepare_dataset.py \
+  --input data/raw/lichess_db_standard_rated_2019-01.pgn.zst \
+  --output-dir data/lichess-1000-1500 \
+  --max-positions 5000000
+```
+
+`--input` takes a local path or an HTTP(S) URL to a `.pgn` or `.pgn.zst` file, and can be repeated. Archives are streamed, never decompressed to disk, and reading stops at the position cap.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--min-elo`, `--max-elo` | 1000, 1500 | Band that both players must be in |
+| `--min-base-seconds` | 300 | Shortest base time control |
+| `--min-remaining-clk` | 15 | Skip moves made with less time left (seconds) |
+| `--skip-opening-plies` | 4 | Skip the first plies of each game |
+| `--max-positions`, `--max-games` | unlimited | Stop once reached |
+| `--max-positions-per-game` | unlimited | Sample at most this many positions per game |
+
+Each game goes entirely to `train` (90%), `val` (5%) or `test` (5%). The output directory is overwritten. If a run is interrupted, the shards written so far remain usable and `manifest.json` records `"complete": false`.
+
+### 2. Train
+
+```bash
+uv run --group train python scripts/train.py \
+  --dataset-dir data/lichess-1000-1500 \
+  --output-dir checkpoints/lichess-1000-1500 \
+  --epochs 5
+```
+
+The device is chosen automatically (`mps`, `cuda`, then `cpu`). On an M3 Pro the default model trains at about 4,700 positions per second, or roughly 16 minutes per epoch for the dataset above.
+
+After every epoch, validation loss and top-1/top-3 move accuracy are logged and two checkpoints are written:
+
+- `best.pt`: lowest validation policy loss; use this one to play
+- `last.pt`: most recent epoch, with optimizer state
+
+To continue an interrupted run, repeat the command with `--resume checkpoints/lichess-1000-1500/last.pt`. Run either script with `--help` for all options.
+
+## Running the Tests
+
+```bash
+SDL_VIDEODRIVER=dummy uv run --group train pytest
+```
+
 ## Project Structure
 
 ```
 ChessGame/
 ├── images/          # Chess piece images
+├── scripts/         # Offline dataset and training CLIs
 ├── src/             # Source code
+│   ├── ai/                 # Board/move encoding, model, dataset, and training
 │   ├── constants.py         # Game constants and configurations
 │   ├── game_engine.py      # Core game logic
 │   ├── move_validation.py  # Move validation rules

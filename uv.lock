@@ -18,6 +18,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "numpy" },
     { name = "pygame" },
+    { name = "torch" },
 ]
 
 [package.dev-dependencies]
@@ -26,7 +27,6 @@ dev = [
 ]
 train = [
     { name = "chess" },
-    { name = "torch" },
     { name = "tqdm" },
     { name = "zstandard" },
 ]
@@ -35,13 +35,13 @@ train = [
 requires-dist = [
     { name = "numpy", specifier = ">=2.0" },
     { name = "pygame", specifier = "==2.6.1" },
+    { name = "torch", specifier = ">=2.5" },
 ]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8.0" }]
 train = [
     { name = "chess", specifier = ">=1.11" },
-    { name = "torch", specifier = ">=2.5" },
     { name = "tqdm", specifier = ">=4.66" },
     { name = "zstandard", specifier = ">=0.23" },
 ]
