@@ -15,7 +15,7 @@ import torch
 import main as chess_main
 from src.ai.board_encoder import ENCODING_VERSION
 from src.ai.game_controller import AIGameController
-from src.ai.model import CHECKPOINT_SCHEMA_VERSION, ModelConfig
+from src.ai.model import CHECKPOINT_SCHEMA_VERSION, ModelConfig, TorchPolicyValuePredictor
 from src.ai.move_codec import VOCAB_SIZE, encode_uci_move
 from src.ai.network import ChessSEResNet
 from src.constants import Player, Square
@@ -155,6 +155,18 @@ def test_clicks_are_ignored_during_ai_turn(start):
     finish_job(app)
     tick(app, board_click("d2"))
     assert moves(app) == ["e2e4", "e7e5"] and app.sqSelected == square("d2")
+
+
+def test_only_left_button_plays(start):
+    app = start(ScriptedPredictor("e7e5"))
+    app.handle_event(board_click("e2"))
+    for button in (2, 3, 4, 5):  # Middle, right, and wheel up/down.
+        event = board_click("e4")
+        event.button = button
+        app.handle_event(event)
+    assert moves(app) == [] and app.sqSelected == square("e2")
+    app.handle_event(board_click("e4"))
+    assert moves(app) == ["e2e4"]
 
 
 def test_minimum_move_delay(start):
@@ -337,6 +349,15 @@ def test_black_promotion_from_flipped_board(black_promotion):
     assert moves(app) == ["a2a1n", "e1e2"]
 
 
+def test_wheel_does_not_choose_a_promotion_piece(black_promotion):
+    app = black_promotion
+    for column, button in ((2, 4), (3, 1)):  # Scroll over the queen, then click the rook.
+        pos = (column * 64 + 32, 256)
+        p.event.post(p.event.Event(p.MOUSEBUTTONDOWN, {"pos": pos, "button": button}))
+    play(app, "a2a1")
+    assert moves(app) == ["a2a1r"]
+
+
 def test_escape_in_promotion_dialog_returns_to_menu(black_promotion):
     app = black_promotion
     fen = app.gs.to_fen()
@@ -424,3 +445,27 @@ def test_main_loop_runs_until_quit(monkeypatch, tmp_path):
     p.event.post(key(p.K_z))
     chess_main.main(["--checkpoint", str(tmp_path / "none.pt")])
     assert not p.get_init()
+
+
+def test_cli_options_reach_the_ai(monkeypatch, tiny_checkpoint):
+    """Start an AI game through main() and inspect the model it really loaded."""
+    created, loaded = [], []
+
+    def load(path):
+        loaded.append(path)
+        return TorchPolicyValuePredictor.from_checkpoint(path)
+
+    def make(*args, **kwargs):
+        created.append(AIGameController(*args, load_predictor=load, **kwargs))
+        return created[-1]
+
+    monkeypatch.setattr(chess_main, "AIGameController", make)
+    p.init()
+    p.display.set_mode(SIZE)
+    p.event.clear()
+    p.event.post(key(p.K_RETURN))
+    p.event.post(p.event.Event(p.QUIT))
+    chess_main.main(["--checkpoint", str(tiny_checkpoint), "--temperature", "0.25"])
+    (controller,) = created
+    assert loaded == [tiny_checkpoint]
+    assert controller._adapter.temperature == 0.25

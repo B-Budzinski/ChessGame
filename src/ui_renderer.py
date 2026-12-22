@@ -273,7 +273,7 @@ class UIRenderer:
             if e.type == p.QUIT or (e.type == p.KEYDOWN and e.key == p.K_ESCAPE):
                 p.event.post(e)
                 return None
-            if e.type == p.MOUSEBUTTONDOWN:
+            if e.type == p.MOUSEBUTTONDOWN and getattr(e, "button", 1) == 1:
                 for i, rect in enumerate(piece_rects):
                     if rect.collidepoint(e.pos):
                         return color_prefix + pieces[i]

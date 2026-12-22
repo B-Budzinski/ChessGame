@@ -189,15 +189,46 @@ def _bad_checkpoint(kind: str, tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture
+def locked_dir(tmp_path):
+    path = tmp_path / "locked"
+    path.mkdir()
+    path.chmod(0)
+    yield path
+    path.chmod(0o700)  # Let pytest clean up.
+
+
 @pytest.mark.parametrize(
-    "kind", ["missing", "directory", "empty", "garbage", "incompatible", "incomplete"]
+    "kind",
+    [
+        "missing",
+        "directory",
+        "locked directory",
+        "overlong path",
+        "empty",
+        "garbage",
+        "incompatible",
+        "incomplete",
+    ],
 )
-def test_unusable_checkpoint_keeps_menu_usable(make_app, tmp_path, kind):
-    path = _bad_checkpoint(kind, tmp_path)
+def test_unusable_checkpoint_keeps_menu_usable(make_app, tmp_path, locked_dir, kind):
+    if kind == "locked directory":
+        if os.geteuid() == 0:
+            pytest.skip("root can access every directory")
+        path = locked_dir / "best.pt"
+    elif kind == "overlong path":
+        path = tmp_path / ("x" * 5000)
+    else:
+        path = _bad_checkpoint(kind, tmp_path)
     app = make_app(AIGameController(path))
     tick(app, menu_click(app.menu, "Start Game"))
     assert app.running and app.screen == AppScreen.MENU
-    expected = "not found" if kind in ("missing", "directory") else "corrupt or incompatible"
+    expected = {
+        "missing": "not found",
+        "directory": "not found",
+        "locked directory": "cannot be accessed",
+        "overlong path": "cannot be accessed",
+    }.get(kind, "corrupt or incompatible")
     assert expected in app.menu.error_message
     assert str(path) in app.menu.error_message and "--checkpoint" in app.menu.error_message
 

@@ -81,7 +81,15 @@ class AIGameController:
         """
         if self._adapter is not None:
             return
-        if not self.checkpoint_path.is_file():
+        try:
+            found = self.checkpoint_path.is_file()
+        except OSError as exc:  # E.g. no access to the directory, or an overlong path.
+            log.exception("Cannot access AI checkpoint %s", self.checkpoint_path)
+            raise CheckpointError(
+                f"AI checkpoint cannot be accessed ({exc.strerror}): {self.checkpoint_path}. "
+                "Start the game with --checkpoint <path> to use another one."
+            ) from exc
+        if not found:
             raise CheckpointError(
                 f"AI checkpoint not found: {self.checkpoint_path}. Train a model or start "
                 "the game with --checkpoint <path>."

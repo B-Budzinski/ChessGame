@@ -51,6 +51,8 @@ def handle_event(e, gs, ui_renderer, sqSelected, playerClicks, flip_board=False,
 
     # Mouse input handling
     elif e.type == p.MOUSEBUTTONDOWN:
+        if getattr(e, "button", 1) != 1:  # only the left button plays; the wheel is a button too
+            return running, sqSelected, playerClicks
         if gs.checkmate or gs.stalemate or gs.draw:
             log.debug("Ignoring mouse click in terminal game state")
             return running, (), []
