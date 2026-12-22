@@ -248,6 +248,33 @@ def test_sample_cap_is_seeded_and_batch_size_does_not_matter(tmp_path):
     assert run(max_samples=0, batch_size=1).expected == run(max_samples=0, batch_size=18)
 
 
+@pytest.mark.parametrize("white", [True, False])
+def test_search_ranks_moves_by_visits(tmp_path, white):
+    """The policy prefers a move that loses the queen; the search ranks winning one first."""
+    fen = "3q3k/6pp/8/8/8/8/6PP/3Q3K w - - 0 1"
+    board = chess.Board(fen) if white else chess.Board(fen).mirror()
+    capture = "d1d8" if white else "d8d1"
+    dataset = write_test_shard(tmp_path, [(board, capture, 2)])
+
+    class Greedy:
+        device = "cpu"
+
+        def model(self, boards):
+            policy = torch.zeros(len(boards), VOCAB_SIZE)
+            policy[:, encode_uci_move("d1d2")] = 1.0
+            lead = boards[:, 4].sum(dim=(1, 2)) - boards[:, 10].sum(dim=(1, 2))
+            return policy, torch.stack([-9 * lead, 0 * lead, 9 * lead], dim=1)
+
+        def predict(self, tensor):
+            policy, wdl = self.model(torch.from_numpy(tensor[None]))
+            return policy[0].numpy(), torch.softmax(wdl[0], dim=0).numpy()
+
+    plain = evaluate_dataset(Greedy(), dataset)["overall"]
+    searched = evaluate_dataset(Greedy(), dataset, simulations=60)["overall"]
+    assert (plain["top1"], searched["top1"]) == (0.0, 1.0)
+    assert searched["policy_nll"] == plain["policy_nll"]
+
+
 def test_missing_phase_is_none_and_empty_split_is_an_error(tmp_path):
     board = chess.Board()
     dataset = write_test_shard(tmp_path, [(board, "e2e4", 2)])

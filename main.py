@@ -18,6 +18,7 @@ import pygame as p
 import src.game_engine as game_engine
 from src.ai.game_controller import (
     DEFAULT_CHECKPOINT,
+    DEFAULT_SIMULATIONS,
     DEFAULT_TEMPERATURE,
     AIGameController,
     CheckpointError,
@@ -37,6 +38,16 @@ log.basicConfig(
         log.StreamHandler()  # This will output logs to console
     ]
 )
+
+def log_played_move(gs, move):
+    """Log the move just played in ``gs``, and how the game ended if it did."""
+    player = "Black" if gs.whiteToMove else "White"
+    log.info(f"{player} played {move.getChessNotation()}")
+    if gs.checkmate:
+        log.info(f"Checkmate! {player} wins!")
+    elif gs.draw:
+        log.info(f"Game drawn: {gs.drawReason}")
+
 
 def handle_event(e, gs, ui_renderer, sqSelected, playerClicks, flip_board=False, controller=None):
     """Process a single in-game Pygame event and return (running, sqSelected, playerClicks).
@@ -87,6 +98,7 @@ def handle_event(e, gs, ui_renderer, sqSelected, playerClicks, flip_board=False,
                         return running, (), []
                     move.promotedPiece = getattr(Square, promoted_piece)
                 gs.makeMove(move)
+                log_played_move(gs, move)
                 sqSelected = ()  # reset user clicks
                 playerClicks = []
             else:
@@ -181,7 +193,9 @@ class ChessApp:
             if not self.running:
                 return
         if self.screen == AppScreen.PLAYING:
-            self.controller.update(self.gs)
+            ai_move = self.controller.update(self.gs)
+            if ai_move is not None:
+                log_played_move(self.gs, ai_move)
             self.ui_renderer.draw_game_state(
                 self.gs,
                 self.sqSelected,
@@ -201,12 +215,22 @@ def _temperature(text):
     return value
 
 
+def _simulations(text):
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {text}")
+    return value
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Play chess against a friend or the AI.")
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT,
                         help="AI model checkpoint (default: %(default)s)")
     parser.add_argument("--temperature", type=_temperature, default=DEFAULT_TEMPERATURE,
                         help="AI move variety; 0 always plays its top move (default: %(default)s)")
+    parser.add_argument("--simulations", type=_simulations, default=DEFAULT_SIMULATIONS,
+                        help="positions the AI looks ahead per move; more is stronger but slower, "
+                             "0 plays on intuition alone (default: %(default)s)")
     return parser.parse_args(argv)
 
 
@@ -214,7 +238,9 @@ def main(argv=None):
     """Parse command-line options, open the window, and run the menu/game loop."""
     args = parse_args(argv)
     p.init()
-    controller = AIGameController(args.checkpoint, temperature=args.temperature)
+    controller = AIGameController(
+        args.checkpoint, temperature=args.temperature, simulations=args.simulations
+    )
     try:
         screen = p.display.set_mode((int(GameConstants.WIDTH), int(GameConstants.HEIGHT)))
         p.display.set_caption("Chess")

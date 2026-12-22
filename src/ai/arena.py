@@ -5,11 +5,18 @@ Offline only: depends on ``chess`` and MUST NOT be imported by gameplay.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from contextlib import closing, suppress
+from dataclasses import dataclass, replace
+import io
 import math
+import multiprocessing
+from multiprocessing.connection import Connection, wait
 from pathlib import Path
 import random
 import shutil
+import signal
+import sys
+import traceback
 from typing import Any, Protocol
 
 import chess
@@ -132,12 +139,19 @@ class CheckpointOpponent(ArenaOpponent):
 
     @classmethod
     def from_checkpoint(
-        cls, path: str | Path, temperature: float = 0.5, top_p: float = 0.95
+        cls,
+        path: str | Path,
+        temperature: float = 0.5,
+        top_p: float = 0.95,
+        simulations: int = 0,
     ) -> CheckpointOpponent:
         # Single positions run faster on the CPU than on mps, and repeatably.
         predictor = TorchPolicyValuePredictor.from_checkpoint(path)
-        adapter = ChessAIAdapter(predictor, temperature=temperature, top_p=top_p)
-        return cls(adapter, name=f"{Path(path).stem} (T={temperature:g})")
+        adapter = ChessAIAdapter(
+            predictor, temperature=temperature, top_p=top_p, simulations=simulations
+        )
+        search = f", {simulations} simulations" if simulations else ""
+        return cls(adapter, name=f"{Path(path).stem} (T={temperature:g}{search})")
 
     def choose_uci_move(self, gs: GameState, board: chess.Board, rng: random.Random) -> str:
         return self.adapter.select_move(gs, rng=rng).uci
@@ -324,6 +338,35 @@ def play_game(
     )
 
 
+def _check_match(num_games: int, openings: Sequence[Sequence[str]]) -> None:
+    if num_games < 2 or num_games % 2:
+        raise ValueError(f"num_games must be a positive even number, got {num_games}")
+    if not openings:
+        raise ValueError("openings must not be empty")
+
+
+def _play_match_game(
+    model: ArenaOpponent,
+    opponent: ArenaOpponent,
+    index: int,
+    max_plies: int,
+    seed: int,
+    openings: Sequence[Sequence[str]],
+) -> GameRecord:
+    """Play game ``index`` of a match, which does not depend on the games before it."""
+    record = play_game(
+        model,
+        opponent,
+        model_is_white=index % 2 == 0,
+        opening=openings[(index // 2) % len(openings)],
+        max_plies=max_plies,
+        seed=f"{seed}/{index}",
+    )
+    record.pgn.headers["Event"] = "Offline model evaluation"
+    record.pgn.headers["Round"] = str(index + 1)
+    return record
+
+
 def play_match(
     model: ArenaOpponent,
     opponent: ArenaOpponent,
@@ -331,33 +374,141 @@ def play_match(
     max_plies: int = DEFAULT_MAX_PLIES,
     seed: int = 42,
     openings: Sequence[Sequence[str]] = OPENING_BOOK,
-    on_game: Callable[[GameRecord], None] | None = None,
+    on_game: Callable[[int, GameRecord], None] | None = None,
 ) -> list[GameRecord]:
     """Play each opening twice with colors swapped, cycling through ``openings``.
 
     The same seed replays the same games, except against UCI engines, which are not seeded.
+    ``on_game`` is called with the index and record of each finished game.
     """
-    if num_games < 2 or num_games % 2:
-        raise ValueError(f"num_games must be a positive even number, got {num_games}")
-    if not openings:
-        raise ValueError("openings must not be empty")
-
+    _check_match(num_games, openings)
     records = []
     for index in range(num_games):
-        record = play_game(
-            model,
-            opponent,
-            model_is_white=index % 2 == 0,
-            opening=openings[(index // 2) % len(openings)],
-            max_plies=max_plies,
-            seed=f"{seed}/{index}",
-        )
-        record.pgn.headers["Event"] = "Offline model evaluation"
-        record.pgn.headers["Round"] = str(index + 1)
+        record = _play_match_game(model, opponent, index, max_plies, seed, openings)
         records.append(record)
         if on_game:
-            on_game(record)
+            on_game(index, record)
     return records
+
+
+def play_parallel_match(
+    build_players: Callable[[], tuple[ArenaOpponent, ArenaOpponent]],
+    workers: int,
+    num_games: int = 2 * len(OPENING_BOOK),
+    max_plies: int = DEFAULT_MAX_PLIES,
+    seed: int = 42,
+    openings: Sequence[Sequence[str]] = OPENING_BOOK,
+    on_game: Callable[[int, GameRecord], None] | None = None,
+) -> list[GameRecord]:
+    """Play the same match as :func:`play_match` in ``workers`` spawned processes.
+
+    ``build_players`` must be picklable. Each worker calls it once for its own
+    ``(model, opponent)``. ``on_game`` is called in the order that games finish.
+    """
+    _check_match(num_games, openings)
+    if workers < 1:
+        raise ValueError(f"workers must be >= 1, got {workers}")
+
+    context = multiprocessing.get_context("spawn")
+    processes: list[multiprocessing.process.BaseProcess] = []
+    connections: list[Connection] = []
+    records: dict[int, GameRecord] = {}
+    waiting = iter(range(num_games))
+    playing: dict[Connection, int] = {}
+    failure: Exception | None = None
+    try:
+        for _ in range(min(workers, num_games)):
+            ours, theirs = context.Pipe()
+            connections.append(ours)
+            process = context.Process(
+                target=_run_worker, args=(theirs, build_players, max_plies, seed, openings)
+            )
+            process.start()
+            processes.append(process)
+            theirs.close()  # Leaves the worker as the only holder, so its death is noticed.
+            playing[ours] = next(waiting)
+            ours.send(playing[ours])
+
+        while playing and failure is None:
+            # Take every finished game of this round, even if another worker has failed.
+            for connection in wait(list(playing)):
+                index = playing.pop(connection)
+                try:
+                    outcome = connection.recv()
+                except (EOFError, OSError):
+                    outcome = ArenaError(f"A match worker died during game {index + 1}")
+                if isinstance(outcome, Exception):
+                    failure = failure or outcome
+                    continue
+                pgn = chess.pgn.read_game(io.StringIO(outcome.pgn))
+                records[index] = replace(outcome, pgn=pgn)
+                if on_game:
+                    on_game(index, records[index])
+                if (following := next(waiting, None)) is not None:
+                    playing[connection] = following
+                    with suppress(OSError):  # A dead worker is reported by recv() above.
+                        connection.send(following)
+        if failure is not None:
+            raise failure
+    finally:
+        for connection in connections:
+            connection.close()  # Tells idle workers to exit.
+        if len(records) < num_games:
+            for process in processes:
+                process.terminate()
+        for process in processes:
+            process.join(timeout=20)
+            if process.is_alive():
+                process.kill()
+                process.join()
+    return [records[index] for index in range(num_games)]
+
+
+def _run_worker(
+    connection: Connection,
+    build_players: Callable[[], tuple[ArenaOpponent, ArenaOpponent]],
+    max_plies: int,
+    seed: int,
+    openings: Sequence[Sequence[str]],
+) -> None:
+    """Worker process: play the requested games until the parent closes ``connection``."""
+    import torch
+
+    torch.set_num_threads(1)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # On Ctrl+C the parent stops the workers.
+
+    playing = stopping = False
+
+    def stop(*_: object) -> None:
+        # Raising while the players are being created or closed could leave an engine running.
+        nonlocal stopping
+        stopping = True
+        if playing:
+            sys.exit(1)
+
+    signal.signal(signal.SIGTERM, stop)
+    failure: Exception | None = None
+    try:
+        model, opponent = build_players()
+        with closing(model), closing(opponent):
+            try:
+                playing = True
+                while not stopping:
+                    index = connection.recv()
+                    record = _play_match_game(model, opponent, index, max_plies, seed, openings)
+                    # As text, because a long game tree is too deeply nested to pickle.
+                    connection.send(replace(record, pgn=str(record.pgn)))
+            finally:
+                playing = False
+    except (EOFError, ConnectionError):
+        return  # The parent is done, or gone.
+    except (ArenaError, EngineUnavailableError) as exc:
+        failure = exc
+    except Exception:
+        failure = ArenaError(f"A match worker failed:\n{traceback.format_exc()}")
+    if failure is not None:
+        with suppress(ConnectionError):  # The parent stops listening after the first failure.
+            connection.send(failure)
 
 
 def write_pgn(records: Sequence[GameRecord], path: str | Path) -> None:

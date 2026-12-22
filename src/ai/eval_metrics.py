@@ -11,6 +11,7 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
+from src.ai.adapter import ChessAIAdapter
 from src.ai.board_encoder import (
     BOARD_TENSOR_SHAPE,
     PLANE_ACTIVE_CASTLE_KS,
@@ -23,6 +24,7 @@ from src.ai.board_encoder import (
 from src.ai.dataset import PackedChessDataset
 from src.ai.model import TorchPolicyValuePredictor
 from src.ai.offline_chess import build_chess_legal_mask
+from src.game_engine import GameState
 
 PHASES: tuple[str, str, str] = ("opening", "middlegame", "endgame")
 TOP_KS: tuple[int, ...] = (1, 3, 5)
@@ -141,6 +143,12 @@ def wdl_scores(probs: np.ndarray, outcomes: np.ndarray) -> tuple[np.ndarray, np.
     return correct, brier
 
 
+def _search_rank(adapter: ChessAIAdapter, board: chess.Board, action: int) -> int:
+    """Rank of ``action`` by visit count, with ties broken by policy probability."""
+    indices, result = adapter.search(GameState.from_fen(board.fen(en_passant="fen")))
+    return [indices[position] for position in result.ranking].index(action)
+
+
 def evaluate_dataset(
     predictor: TorchPolicyValuePredictor,
     dataset: PackedChessDataset,
@@ -148,11 +156,15 @@ def evaluate_dataset(
     batch_size: int = 1024,
     seed: int = 42,
     show_progress: bool = False,
+    simulations: int = 0,
 ) -> dict[str, Any]:
     """Score ``predictor`` on ``dataset``, overall and per game phase.
 
     ``max_samples=0`` uses every position. Otherwise a seeded random subset is drawn, since
     shards are in archive order. A phase without positions has count 0 and ``None`` metrics.
+
+    With ``simulations``, moves are ranked by a search of that size from each position. The
+    policy loss and the outcome scores still describe the network's own estimates.
     """
     if max_samples < 0 or batch_size < 1:
         raise ValueError("max_samples must be >= 0 and batch_size must be >= 1")
@@ -164,6 +176,7 @@ def evaluate_dataset(
         rng = np.random.default_rng(seed)
         order = np.sort(rng.choice(len(dataset), size=max_samples, replace=False))
 
+    adapter = ChessAIAdapter(predictor, simulations=simulations)
     columns: list[np.ndarray] = []
     phases: list[np.ndarray] = []
     with tqdm(total=len(order), unit="pos", disable=not show_progress) as progress:
@@ -175,12 +188,18 @@ def evaluate_dataset(
                 wdl_probs = torch.softmax(wdl_logits.float(), dim=1).cpu().numpy()
 
             tensors = boards.numpy()
-            masks = np.stack([build_chess_legal_mask(b) for b in boards_from_tensors(tensors)])
+            positions = boards_from_tensors(tensors)
+            masks = np.stack([build_chess_legal_mask(board) for board in positions])
             ranks, nll = masked_policy_scores(logits, masks, actions.numpy())
+            if simulations:
+                for row, (board, action) in enumerate(zip(positions, actions.tolist())):
+                    ranks[row] = _search_rank(adapter, board, action)
+                    progress.update()
             correct, brier = wdl_scores(wdl_probs, outcomes.numpy())
             columns.append(np.column_stack([*(ranks < k for k in TOP_KS), nll, correct, brier]))
             phases.append(classify_phases(tensors))
-            progress.update(len(tensors))
+            if not simulations:
+                progress.update(len(tensors))
 
     scores, phase_ids = np.concatenate(columns), np.concatenate(phases)
     return {

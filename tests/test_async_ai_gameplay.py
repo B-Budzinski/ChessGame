@@ -5,6 +5,7 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 from concurrent.futures import wait
 from dataclasses import asdict
+import logging
 import threading
 
 import numpy as np
@@ -18,6 +19,7 @@ from src.ai.game_controller import AIGameController
 from src.ai.model import CHECKPOINT_SCHEMA_VERSION, ModelConfig, TorchPolicyValuePredictor
 from src.ai.move_codec import VOCAB_SIZE, encode_uci_move
 from src.ai.network import ChessSEResNet
+from src.ai.search import SearchCancelled
 from src.constants import Player, Square
 from src.game_engine import GameState
 from src.menu_state import AppScreen, SideChoice
@@ -46,6 +48,22 @@ class ScriptedPredictor:
         logits = np.zeros(VOCAB_SIZE, dtype=np.float32)
         logits[encode_uci_move(self.moves.pop(0), white_to_move=self.white)] = 10.0
         return logits, np.array([0.2, 0.3, 0.5], dtype=np.float32)
+
+
+class GatedSearchPredictor:
+    """Knows nothing about chess; holds the search at its third position until ``gate`` opens."""
+
+    def __init__(self):
+        self.calls = 0
+        self.gate = threading.Event()
+        self.searching = threading.Event()
+
+    def predict(self, board_tensor):
+        self.calls += 1
+        if self.calls == 3:
+            self.searching.set()
+            assert self.gate.wait(TIMEOUT)
+        return np.zeros(VOCAB_SIZE, dtype=np.float32), np.array([0.3, 0.4, 0.3])
 
 
 class FailingPredictor:
@@ -77,7 +95,7 @@ def start(tmp_path):
 
     yield _start
     for app, predictor in apps:
-        if isinstance(predictor, ScriptedPredictor):
+        if isinstance(predictor, (ScriptedPredictor, GatedSearchPredictor)):
             predictor.gate.set()
         app.controller.shutdown()
     p.quit()
@@ -91,7 +109,8 @@ def play(app, uci: str) -> None:
 
 def finish_job(app) -> None:
     """Dispatch if needed, wait for the worker, and apply its result."""
-    app.tick()
+    if not app.controller.thinking:  # A finished job would be applied by this tick already.
+        app.tick()
     wait([app.controller._job.future], timeout=TIMEOUT)
     app.tick()
 
@@ -128,7 +147,7 @@ def test_ai_replies_as_black(start):
     assert moves(app) == ["e2e4", "e7e5"]
 
 
-def test_worker_gets_only_a_fen_snapshot(start, monkeypatch):
+def test_worker_gets_only_a_snapshot_of_the_game(start, monkeypatch):
     calls = []
     app = start(ScriptedPredictor("e7e5"))
     submit = app.controller._executor.submit
@@ -137,9 +156,26 @@ def test_worker_gets_only_a_fen_snapshot(start, monkeypatch):
     )
     play(app, "e2e4")
     finish_job(app)
-    ((_, adapter, fen),) = calls
+    ((_, adapter, start_fen, played, _),) = calls
     assert adapter is app.controller._adapter
-    assert fen == "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+    assert (start_fen, played) == (START_FEN, ("e2e4",))
+
+
+def test_worker_replays_the_game_so_that_it_knows_earlier_positions(start, monkeypatch):
+    app = start(ScriptedPredictor("h8g8"))
+    app.gs = GameState.from_fen("7k/8/8/8/8/8/6PP/3Q3K w - - 4 30")
+    adapter, seen = app.controller._adapter, []
+    select_move = adapter.select_move
+    monkeypatch.setattr(
+        adapter, "select_move", lambda gs, **kwargs: seen.append(gs) or select_move(gs, **kwargs)
+    )
+    play(app, "d1d2")
+    finish_job(app)
+    (replayed,) = seen
+    app.gs.undoMove()
+    assert replayed is not app.gs
+    assert replayed.to_fen() == app.gs.to_fen()
+    assert replayed.positionCounts == app.gs.positionCounts
 
 
 def test_clicks_are_ignored_during_ai_turn(start):
@@ -226,6 +262,37 @@ def test_undo_while_thinking_discards_late_result(start):
     assert moves(app) == ["d2d4", "d7d5"]
 
 
+@pytest.mark.parametrize("action", ["undo", "escape", "quit"])
+def test_long_search_stops_early(start, action):
+    predictor = GatedSearchPredictor()
+    app = start(predictor, simulations=1_000_000)
+    play(app, "e2e4")
+    app.tick()
+    search = app.controller._job.future
+    assert predictor.searching.wait(TIMEOUT)
+
+    if action == "quit":
+        tick(app, p.event.Event(p.QUIT))
+        assert app.running is False
+        app.controller.shutdown()  # As main() does on the way out.
+    else:
+        tick(app, key(p.K_z if action == "undo" else p.K_ESCAPE))
+    predictor.gate.set()
+    with pytest.raises(SearchCancelled):
+        search.result(TIMEOUT)
+    assert predictor.calls == 3  # Nothing more was evaluated.
+
+    if action == "quit":
+        return
+    if action == "escape":
+        tick(app, key(p.K_RETURN))
+    app.controller._adapter.simulations = 5
+    play(app, "d2d4")
+    finish_job(app)
+    assert moves(app)[0] == "d2d4" and len(moves(app)) == 2
+    assert app.controller.error is None
+
+
 def test_undo_keeps_ai_opening_move_until_black_has_moved(start):
     app = start(ScriptedPredictor("e2e4", "g1f3", white=True), SideChoice.BLACK)
     finish_job(app)
@@ -292,10 +359,53 @@ def test_failed_opening_move_can_be_retried_with_undo(start):
 
 
 def test_illegal_uci_from_worker_is_an_error(start, monkeypatch):
-    monkeypatch.setattr("src.ai.game_controller._compute_uci_from_fen", lambda *a: "e2e5")
+    monkeypatch.setattr("src.ai.game_controller._compute_uci", lambda *a: "e2e5")
     app = start(None, SideChoice.BLACK)
     finish_job(app)
     assert "e2e5" in app.controller.error and moves(app) == []
+
+
+# --- Logging ------------------------------------------------------------------------------
+
+
+def test_ai_turn_logs_only_the_move_played(start, caplog):
+    predictor = GatedSearchPredictor()
+    predictor.gate.set()
+    app = start(predictor, simulations=30)
+    play(app, "e2e4")
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        finish_job(app)
+        app.tick()
+    assert predictor.calls > 20
+    assert caplog.messages == [f"Black played {moves(app)[1]}"]
+
+
+@pytest.mark.parametrize(
+    "fen, move, ending",
+    [
+        ("7k/8/5KQ1/8/8/8/8/8 w - - 0 1", "g6g7", "Checkmate! White wins!"),
+        ("7k/8/6K1/8/8/8/8/5Q2 w - - 0 1", "f1f7", "Game drawn: stalemate"),
+    ],
+)
+def test_finished_game_logs_its_ending_once(start, caplog, fen, move, ending):
+    app = start(ScriptedPredictor())
+    app.gs = GameState.from_fen(fen)
+    with caplog.at_level(logging.INFO):
+        play(app, move)
+        for _ in range(3):
+            app.tick()
+    assert caplog.messages == [f"White played {move}", ending]
+
+
+def test_ending_by_the_ai_is_logged_once(start, caplog):
+    app = start(ScriptedPredictor("a8a1"))
+    app.gs = GameState.from_fen("r5k1/8/8/8/8/8/1P3PPP/6K1 w - - 0 1")
+    play(app, "b2b3")
+    with caplog.at_level(logging.INFO):
+        finish_job(app)
+        app.tick()
+    assert caplog.messages == ["Black played a8a1", "Checkmate! Black wins!"]
 
 
 # --- Visual feedback ----------------------------------------------------------------------
@@ -465,7 +575,9 @@ def test_cli_options_reach_the_ai(monkeypatch, tiny_checkpoint):
     p.event.clear()
     p.event.post(key(p.K_RETURN))
     p.event.post(p.event.Event(p.QUIT))
-    chess_main.main(["--checkpoint", str(tiny_checkpoint), "--temperature", "0.25"])
+    chess_main.main(["--checkpoint", str(tiny_checkpoint), "--temperature", "0.25",
+                     "--simulations", "7"])
     (controller,) = created
     assert loaded == [tiny_checkpoint]
     assert controller._adapter.temperature == 0.25
+    assert controller._adapter.simulations == 7

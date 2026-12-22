@@ -1,3 +1,4 @@
+from functools import partial
 import io
 import json
 import math
@@ -27,6 +28,7 @@ from src.ai.arena import (
     estimate_elo,
     play_game,
     play_match,
+    play_parallel_match,
     summarize_match,
     write_pgn,
 )
@@ -74,15 +76,25 @@ def fake_engine(tmp_path):
     return make
 
 
-def assert_engine_exited(log):
-    pid = int(log.read_text().split()[1])
+def assert_exited(pids):
+    running = set(pids)
     for _ in range(100):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        for pid in tuple(running):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                running.remove(pid)
+        if not running:
             return
         time.sleep(0.05)
-    pytest.fail(f"UCI engine process {pid} is still running")
+    pytest.fail(f"processes {running} are still running")
+
+
+def assert_engine_exited(log, count=1):
+    """Check that the ``count`` engines that wrote to ``log`` have all exited."""
+    pids = [int(line.split()[1]) for line in log.read_text().splitlines() if line[:4] == "pid "]
+    assert len(pids) == count
+    assert_exited(pids)
 
 
 class Scripted(ArenaOpponent):
@@ -250,6 +262,68 @@ def test_termination_disagreement_stops_the_match(monkeypatch):
 def test_unpaired_matches_are_rejected(num_games):
     with pytest.raises(ValueError, match="even"):
         play_match(RandomOpponent(), RandomOpponent(), num_games)
+
+
+# --- Parallel matches -------------------------------------------------------------------
+
+
+def searching_model_and_greedy_opponent(checkpoint):
+    return CheckpointOpponent.from_checkpoint(checkpoint, simulations=3), GreedyMaterialOpponent()
+
+
+def test_worker_count_does_not_change_the_games(checkpoint, tmp_path):
+    options = {"num_games": 6, "max_plies": 24, "seed": 5}
+    build = partial(searching_model_and_greedy_opponent, checkpoint)
+    write_pgn(play_match(*build(), **options), tmp_path / "serial.pgn")
+    for workers in (1, 4):
+        finished = []
+        records = play_parallel_match(
+            build, workers, **options, on_game=lambda index, _: finished.append(index)
+        )
+        assert sorted(finished) == list(range(6))
+        assert [record.pgn.headers["Round"] for record in records] == list("123456")
+        write_pgn(records, tmp_path / "parallel.pgn")
+        assert (tmp_path / "parallel.pgn").read_text() == (tmp_path / "serial.pgn").read_text()
+        assert summarize_match(records) == summarize_match(play_match(*build(), **options))
+
+
+class FailsAs(RandomOpponent):
+    """Records its process. Fails in the way named by ``how`` as White, and hangs as Black."""
+
+    def __init__(self, how, log):
+        self.how = how
+        with open(log, "a") as stream:
+            stream.write(f"{os.getpid()}\n")
+
+    def choose_uci_move(self, gs, board, rng):
+        if not gs.whiteToMove:
+            time.sleep(600)
+        if self.how == "exit":
+            os._exit(3)
+        raise RuntimeError("boom")
+
+
+def failing_players(how, log):
+    return FailsAs(how, log), RandomOpponent()
+
+
+@pytest.mark.parametrize("how, message", [("raise", "RuntimeError: boom"), ("exit", "worker died")])
+def test_failing_worker_stops_the_match(tmp_path, how, message):
+    """The other worker is stuck in its game, so it has to be stopped."""
+    log = tmp_path / "pids"
+    with pytest.raises(ArenaError, match=message):
+        play_parallel_match(partial(failing_players, how, log), 2, num_games=8, max_plies=20)
+    pids = [int(line) for line in log.read_text().split()]
+    assert pids and os.getpid() not in pids
+    assert_exited(pids)
+
+
+def test_parallel_match_rejects_bad_requests():
+    build = partial(failing_players, "never", os.devnull)
+    with pytest.raises(ValueError, match="workers"):
+        play_parallel_match(build, 0, num_games=2)
+    with pytest.raises(ValueError, match="even"):
+        play_parallel_match(build, 2, num_games=3)
 
 
 # --- UCI engines -----------------------------------------------------------------------
@@ -458,6 +532,46 @@ def test_cli_keeps_finished_work_when_the_engine_fails(checkpoint, fake_engine, 
     assert_engine_exited(log)
 
 
+def test_cli_applies_simulations_to_matches_and_move_matching(checkpoint, tmp_path):
+    write_test_shard(tmp_path, mixed_samples(per_phase=2))
+
+    def run(*args):
+        path = tmp_path / "report.json"
+        result = run_cli(
+            "--checkpoint", checkpoint, "--dataset-dir", tmp_path, "--opponent", "greedy-material",
+            "--num-games", 4, "--max-plies", 12, "--output-json", path, *args,
+        )  # fmt: skip
+        assert result.returncode == 0, result.stderr
+        return json.loads(path.read_text()), result.stdout
+
+    report, output = run("--simulations", 8, "--workers", 2)
+    assert report["simulations"] == 8
+    assert report["match"]["model"] == "best (T=0.5, 8 simulations)" and "8 simulations" in output
+    assert (report["match"]["games"], report["match"]["complete"]) == (4, True)
+    assert report["dataset"]["overall"]["positions"] == 6
+
+    plain, _ = run("--device", "cpu")
+    assert plain["simulations"] == 0
+    searched, network = report["dataset"]["overall"], plain["dataset"]["overall"]
+    assert searched["policy_nll"] == pytest.approx(network["policy_nll"])
+
+
+def test_cli_keeps_finished_games_when_a_worker_fails(checkpoint, fake_engine, tmp_path):
+    """Each engine crashes in its second game."""
+    binary, log = fake_engine("crash-in-game-2")
+    report_path, pgn_path = tmp_path / "report.json", tmp_path / "games.pgn"
+    result = run_cli(
+        "--checkpoint", checkpoint, "--opponent", "uci", "--uci-engine", binary, "--workers", 2,
+        "--num-games", 8, "--max-plies", 20, "--output-json", report_path, "--output-pgn", pgn_path,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "FakeFish failed" in result.stderr and "Traceback" not in result.stderr
+    match = json.loads(report_path.read_text())["match"]
+    assert match["games"] >= 1 and not match["complete"]
+    assert pgn_path.read_text().count("[Event ") == match["games"]
+    assert_engine_exited(log, count=log.read_text().count("pid "))
+
+
 @pytest.mark.parametrize(
     "args, message",
     [
@@ -537,6 +651,8 @@ def test_cli_reports_unusable_checkpoints_in_one_line(checkpoint, tmp_path, kind
         (["--opponent", "random", "--max-plies", "4"], "greater than the 4-ply openings"),
         (["--dataset-dir", "x", "--max-samples", "-1"], "--max-samples"),
         (["--dataset-dir", "x", "--batch-size", "0"], "--batch-size"),
+        (["--opponent", "random", "--simulations", "-1"], "--simulations"),
+        (["--opponent", "random", "--workers", "0"], "--workers"),
         (["--opponent", "checkpoint"], "requires --opponent-checkpoint"),
         (["--dataset-dir", "x", "--output-pgn", "x.pgn"], "requires --opponent"),
     ],
