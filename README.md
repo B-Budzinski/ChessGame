@@ -95,6 +95,33 @@ After every epoch, validation loss and top-1/top-3 move accuracy are logged and 
 
 To continue an interrupted run, repeat the command with `--resume checkpoints/lichess-1000-1500/last.pt`. Run either script with `--help` for all options.
 
+## Evaluating the AI Model
+
+`scripts/evaluate_model.py` measures how human-like a checkpoint is on the held-out `test` split, how strong it is in a match, or both in one run. It needs the same `train` dependency group as training.
+
+```bash
+uv run --group train python scripts/evaluate_model.py \
+  --checkpoint checkpoints/lichess-1000-1500/best.pt \
+  --dataset-dir data/lichess-1000-1500 \
+  --opponent greedy-material \
+  --output-json reports/best.json \
+  --output-pgn reports/best.pgn
+```
+
+- `--dataset-dir` reports top-1/3/5 human move matching, policy loss, and win/draw/loss accuracy and Brier score (0 is perfect, 2 is worst), overall and per game phase. Only legal moves are ranked. It scores 100,000 random positions; use `--max-samples 0` for the whole split.
+- `--opponent` plays a match and reports the score and Elo difference with a 95% interval. Each of 25 openings is played with both colors, so 50 games (`--num-games`) use the book once.
+
+| Opponent | Options |
+| --- | --- |
+| `random` | Plays any legal move |
+| `greedy-material` | Always takes the most material |
+| `checkpoint` | `--opponent-checkpoint other.pt`, `--opponent-temperature` |
+| `uci` | `--uci-engine` (default: `stockfish` on `PATH`), `--uci-elo`, `--uci-move-time`, `--uci-nodes` |
+
+Only `uci` needs an external engine. Stockfish accepts `--uci-elo` from 1320 to 3190; for a weaker opponent, use a small `--uci-nodes` value instead. When the opponent's rating is known, from `--uci-elo` or `--opponent-elo`, the model's own rating is reported too.
+
+The same `--seed` replays the same games, except against a UCI engine. An interval end marked "or more" or "or less" is only the limit of what that number of games can show. Run with `--help` for all options.
+
 ## Running the Tests
 
 ```bash
